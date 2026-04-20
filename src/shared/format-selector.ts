@@ -62,11 +62,17 @@ function hasKnownHeight(format: VideoFormat): format is VideoFormat & { height: 
 }
 
 function isCompatibleVideoFormat(format: VideoFormat): boolean {
-  return hasVideo(format) && startsWithAny(format.videoCodec, COMPATIBLE_VIDEO_CODEC_PREFIXES) && isMp4CompatibleContainer(format);
+  if (!hasVideo(format) || !isMp4CompatibleContainer(format)) return false;
+  const codec = format.videoCodec;
+  if (!codec) return true; // неизвестный кодек в MP4-контейнере — допускаем
+  return startsWithAny(codec, COMPATIBLE_VIDEO_CODEC_PREFIXES);
 }
 
 function isCompatibleAudioFormat(format: VideoFormat): boolean {
-  return hasAudio(format) && startsWithAny(format.audioCodec, COMPATIBLE_AUDIO_CODEC_PREFIXES) && isMp4CompatibleContainer(format);
+  if (!hasAudio(format) || !isMp4CompatibleContainer(format)) return false;
+  const codec = format.audioCodec;
+  if (!codec) return true; // неизвестный кодек в MP4-контейнере — допускаем
+  return startsWithAny(codec, COMPATIBLE_AUDIO_CODEC_PREFIXES);
 }
 
 function isCompatibleProgressiveFormat(format: VideoFormat): boolean {

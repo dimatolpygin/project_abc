@@ -209,7 +209,7 @@ function collectCookieNames(raw: string): { youtubeNames: Set<string>; googleNam
     const domain = parts[0]?.toLowerCase() ?? "";
     const name = parts[5] ?? "";
 
-    if (domain === "youtube.com" || domain === ".youtube.com") {
+    if (domain === "youtube.com" || domain === ".youtube.com" || domain === "www.youtube.com") {
       youtubeNames.add(name);
     }
 
