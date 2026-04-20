@@ -1,5 +1,24 @@
 import { z } from "zod";
 
+function parseTelegramUserIdList(raw: string | undefined): number[] {
+  if (!raw?.trim()) {
+    return [];
+  }
+
+  const values = raw
+    .split(",")
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0)
+    .map((item) => Number(item));
+
+  const invalid = values.find((value) => !Number.isSafeInteger(value) || value <= 0);
+  if (invalid !== undefined) {
+    throw new Error("ADMIN_TELEGRAM_USER_IDS must be a comma-separated list of positive integers");
+  }
+
+  return [...new Set(values)];
+}
+
 export const RequestedModeSchema = z.enum([
   "video_quality",
   "audio_mp3",
@@ -25,6 +44,7 @@ export const JobStatusSchema = z.enum([
 ]);
 
 export const PlatformSchema = z.enum(["youtube", "rutube", "generic"]);
+export const SaveModeSchema = z.enum(["on", "off"]);
 
 export const EnvSchema = z.object({
   BOT_TOKEN: z.string().min(1),
@@ -33,13 +53,21 @@ export const EnvSchema = z.object({
   SUPABASE_SERVICE_ROLE_KEY: z.string().min(1),
   REDIS_URL: z.string().min(1),
   DOWNLOAD_DIR: z.string().default("./downloads"),
+  SAVE: SaveModeSchema.default("on"),
   MAX_UPLOAD_MB: z.coerce.number().int().positive().default(2000),
-  JOB_CONCURRENCY: z.coerce.number().int().positive().default(2),
+  PREPARE_CONCURRENCY: z.coerce.number().int().positive().default(2),
+  JOB_CONCURRENCY: z.coerce.number().int().positive().default(1),
   JOB_TTL_HOURS: z.coerce.number().int().positive().default(6),
   CALLBACK_TTL_MINUTES: z.coerce.number().int().positive().default(15),
   RATE_LIMIT_ACTIVE_PER_USER: z.coerce.number().int().positive().default(1),
   RATE_LIMIT_WINDOW_REQUESTS: z.coerce.number().int().positive().default(3),
   RATE_LIMIT_WINDOW_MINUTES: z.coerce.number().int().positive().default(10),
+  QUEUE_GLOBAL_MAX_WAITING: z.coerce.number().int().nonnegative().default(300),
+  USER_DAILY_JOB_LIMIT: z.coerce.number().int().nonnegative().default(10),
+  JOB_RETRY_ATTEMPTS: z.coerce.number().int().nonnegative().default(2),
+  JOB_RETRY_BACKOFF_MS: z.coerce.number().int().positive().default(30_000),
+  ACTIVE_JOB_HEARTBEAT_SECONDS: z.coerce.number().int().positive().default(90),
+  ADMIN_TELEGRAM_USER_IDS: z.string().optional().transform(parseTelegramUserIdList),
   YTDLP_PATH: z.string().optional(),
   FFMPEG_PATH: z.string().optional(),
   YTDLP_CONFIG_FILE: z.string().optional(),
@@ -171,11 +199,22 @@ export const DownloadRequestCacheSchema = z.object({
   createdAt: z.string().datetime()
 });
 
+const QueueChatIdSchema = z.union([z.number().int(), z.string()]);
+
+export const PrepareJobPayloadSchema = z.object({
+  requestId: z.string().uuid(),
+  telegramUserId: z.number().int().positive(),
+  chatId: QueueChatIdSchema,
+  sourceUrl: z.string().url(),
+  checkingMessageId: z.number().int().positive(),
+  correlationId: z.string().min(1)
+});
+
 export const QueueJobPayloadSchema = z.object({
   jobId: z.string().uuid(),
   requestId: z.string().uuid(),
   telegramUserId: z.number().int().positive(),
-  chatId: z.union([z.number().int(), z.string()]),
+  chatId: QueueChatIdSchema,
   sourceUrl: z.string().url(),
   requestedMode: RequestedModeSchema,
   selectedQuality: QualityOptionSchema.nullable(),
@@ -208,13 +247,20 @@ export type CallbackAction = z.infer<typeof CallbackActionSchema>;
 export type AudioLanguage = z.infer<typeof AudioLanguageSchema>;
 export type JobStatus = z.infer<typeof JobStatusSchema>;
 export type Platform = z.infer<typeof PlatformSchema>;
+export type SaveMode = z.infer<typeof SaveModeSchema>;
 export type CallbackPayload = z.infer<typeof CallbackPayloadSchema>;
 export type VideoFormat = z.infer<typeof VideoFormatSchema>;
 export type AudioTrackOption = z.infer<typeof AudioTrackOptionSchema>;
 export type QualityOption = z.infer<typeof QualityOptionSchema>;
 export type VideoMetadata = z.infer<typeof VideoMetadataSchema>;
 export type DownloadRequestCache = z.infer<typeof DownloadRequestCacheSchema>;
+export type PrepareJobPayload = z.infer<typeof PrepareJobPayloadSchema>;
 export type QueueJobPayload = z.infer<typeof QueueJobPayloadSchema>;
+export interface ActiveJobLease {
+  jobId: string;
+  telegramUserId: number;
+  heartbeatAt: string;
+}
 
 const CALLBACK_ACTION_TO_CODE: Record<CallbackAction, string> = {
   go: "g",
@@ -266,4 +312,12 @@ export function decodeCallbackData(raw: string): CallbackPayload | null {
 
 export function maxUploadBytesFromEnv(env: Env): number {
   return env.MAX_UPLOAD_MB * 1024 * 1024;
+}
+
+export function isAdminTelegramUser(env: Env, telegramUserId: number): boolean {
+  return env.ADMIN_TELEGRAM_USER_IDS.includes(telegramUserId);
+}
+
+export function shouldDeleteDownloads(env: Env): boolean {
+  return env.SAVE === "on";
 }

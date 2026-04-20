@@ -9,12 +9,14 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "check": "tsc --noEmit -p tsconfig.json",
-    "dev": "concurrently -n bot,worker -c cyan,yellow \"tsx watch src/bot/index.ts\" \"tsx watch src/worker/index.ts\"",
+    "dev": "concurrently -n bot,prepare,worker -c cyan,magenta,yellow \"tsx watch src/bot/index.ts\" \"tsx watch src/worker/prepare.ts\" \"tsx watch src/worker/index.ts\"",
     "dev:bot": "tsx watch src/bot/index.ts",
+    "dev:prepare-worker": "tsx watch src/worker/prepare.ts",
     "dev:worker": "tsx watch src/worker/index.ts",
     "start:bot": "node dist/bot/index.js",
+    "start:prepare-worker": "node dist/worker/prepare.js",
     "start:worker": "node dist/worker/index.js",
-    "test": "npm run build && node tests/run-tests.mjs",
+    "test": "npm run build && node tests/run-tests.mjs && node tests/multi-user-run-tests.mjs",
     "logout-official-bot": "tsx src/scripts/logout-official-bot.ts"
   },
   "dependencies": {

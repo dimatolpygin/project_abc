@@ -84,6 +84,10 @@ function shouldUseCookiesForUrl(sourceUrl: string): boolean {
 }
 
 export function buildPlatformDownloadArgs(platform: string | null): string[] {
+  if (platform === "rutube") {
+    return ["--downloader", "ffmpeg", "--hls-use-mpegts"];
+  }
+
   return [];
 }
 

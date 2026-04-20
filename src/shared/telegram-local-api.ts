@@ -1,6 +1,7 @@
 import { openAsBlob } from "node:fs";
 import path from "node:path";
 import { UserVisibleError } from "./errors.js";
+import type { InlineKeyboardMarkup } from "./request-card.js";
 
 interface LocalTelegramApiClientOptions {
   baseUrl: string;
@@ -59,7 +60,8 @@ export class LocalTelegramApiClient {
     fieldName: "document" | "audio" | "video",
     chatId: number | string,
     localPath: string,
-    caption?: string
+    caption?: string,
+    replyMarkup?: InlineKeyboardMarkup
   ): Promise<FormData> {
     const form = new FormData();
     const fileName = path.basename(localPath);
@@ -73,6 +75,10 @@ export class LocalTelegramApiClient {
       form.set("parse_mode", "HTML");
     }
 
+    if (replyMarkup) {
+      form.set("reply_markup", JSON.stringify(replyMarkup));
+    }
+
     if (fieldName === "video") {
       form.set("supports_streaming", "true");
     }
@@ -80,12 +86,54 @@ export class LocalTelegramApiClient {
     return form;
   }
 
-  async editMessageText(chatId: number | string, messageId: number, text: string): Promise<void> {
+  async editMessageText(
+    chatId: number | string,
+    messageId: number,
+    text: string,
+    replyMarkup?: InlineKeyboardMarkup
+  ): Promise<void> {
     await this.requestJson("editMessageText", {
       chat_id: chatId,
       message_id: messageId,
-      text
+      text,
+      ...(replyMarkup ? { reply_markup: replyMarkup } : {})
     });
+  }
+
+  async editMessageCaption(
+    chatId: number | string,
+    messageId: number,
+    caption: string,
+    replyMarkup?: InlineKeyboardMarkup
+  ): Promise<void> {
+    await this.requestJson("editMessageCaption", {
+      chat_id: chatId,
+      message_id: messageId,
+      caption,
+      ...(replyMarkup ? { reply_markup: replyMarkup } : {})
+    });
+  }
+
+  async deleteMessage(chatId: number | string, messageId: number): Promise<void> {
+    await this.requestJson("deleteMessage", {
+      chat_id: chatId,
+      message_id: messageId
+    });
+  }
+
+  async sendPhotoByUrl(
+    chatId: number | string,
+    photoUrl: string,
+    caption?: string,
+    replyMarkup?: InlineKeyboardMarkup
+  ): Promise<number> {
+    const msg = await this.requestJson<TelegramMessage>("sendPhoto", {
+      chat_id: chatId,
+      photo: photoUrl,
+      ...(caption ? { caption, parse_mode: "HTML" } : {}),
+      ...(replyMarkup ? { reply_markup: replyMarkup } : {})
+    });
+    return msg.message_id;
   }
 
   async sendDocumentFromPath(chatId: number | string, localPath: string, caption?: string): Promise<void> {
