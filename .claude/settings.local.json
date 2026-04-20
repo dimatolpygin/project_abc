@@ -1,0 +1,22 @@
+{
+  "permissions": {
+    "allow": [
+      "WebFetch(domain:github.com)",
+      "WebFetch(domain:api.github.com)",
+      "Bash(D:/claude/video_save_bot/bin/yt-dlp.exe *)",
+      "Bash(npm run *)",
+      "Bash(bin/yt-dlp.exe --list-formats --cookies ./cookies.txt \"https://www.youtube.com/watch?v=X9UKt_qtzvc\")",
+      "Bash(curl *)",
+      "Bash(bin/yt-dlp.exe --list-formats --extractor-args \"youtube:player_client=android\" --cookies ./cookies.txt \"https://www.youtube.com/watch?v=X9UKt_qtzvc\")",
+      "Bash(bin/yt-dlp.exe --list-formats --extractor-args \"youtube:player_client=ios\" \"https://www.youtube.com/watch?v=X9UKt_qtzvc\")",
+      "Bash(bin/yt-dlp.exe --list-formats --extractor-args \"youtube:player_client=ios\" --cookies ./cookies.txt \"https://www.youtube.com/watch?v=X9UKt_qtzvc\")",
+      "Bash(bin/yt-dlp.exe --list-formats --extractor-args \"youtube:player_client=web_creator\" --cookies ./cookies.txt \"https://www.youtube.com/watch?v=X9UKt_qtzvc\")",
+      "Bash(where node *)",
+      "Bash(bin/yt-dlp.exe --list-formats --js-interpreter jsi:E:/node.exe --cookies ./cookies.txt \"https://www.youtube.com/watch?v=X9UKt_qtzvc\")",
+      "Bash(bin/yt-dlp.exe --help)",
+      "Bash(bin/yt-dlp.exe --list-formats --js-runtimes \"node:E:/node.exe\" --cookies ./cookies.txt \"https://www.youtube.com/watch?v=X9UKt_qtzvc\")",
+      "Bash(grep -E \"\\\\.ts$\")",
+      "Bash(grep -E \"\\(\\\\.env|package\\\\.json\\)$\")"
+    ]
+  }
+}
