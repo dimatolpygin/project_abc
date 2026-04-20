@@ -37,7 +37,7 @@ import {
   type QualityOption,
   type RequestedMode
 } from "../shared/types.js";
-import { extractFirstUrl, looksLikePlaylistUrl, normalizeSourceUrl } from "../shared/url.js";
+import { extractFirstUrl, formatBytes, looksLikePlaylistUrl, normalizeSourceUrl } from "../shared/url.js";
 
 const env = loadConfig();
 const logger = createLogger("bot");
@@ -101,7 +101,19 @@ async function sendThumbnailAsUpload(
   return true;
 }
 
-function buildMainKeyboard(requestId: string, qualityOptions: QualityOption[]): InlineKeyboard {
+function qualityButtonLabel(option: QualityOption, cachedKeys: Set<string>): string {
+  const keyPrefix = `video_quality:${option.requestedQuality}:`;
+  const isCached = [...cachedKeys].some((k) => k.startsWith(keyPrefix));
+  if (isCached) {
+    return `🎬 ${option.label} (⚡️)`;
+  }
+  if (option.estimatedSizeBytes) {
+    return `🎬 ${option.label} (~${formatBytes(option.estimatedSizeBytes)})`;
+  }
+  return `🎬 ${option.label}`;
+}
+
+function buildMainKeyboard(requestId: string, qualityOptions: QualityOption[], cachedKeys: Set<string>): InlineKeyboard {
   const now = Date.now();
   const keyboard = new InlineKeyboard();
 
@@ -114,7 +126,7 @@ function buildMainKeyboard(requestId: string, qualityOptions: QualityOption[]): 
     }
 
     keyboard.text(
-      `🎬 ${left.label}`,
+      qualityButtonLabel(left, cachedKeys),
       encodeCallbackData({
         version: "1",
         requestId,
@@ -128,7 +140,7 @@ function buildMainKeyboard(requestId: string, qualityOptions: QualityOption[]): 
 
     if (right) {
       keyboard.text(
-        `🎬 ${right.label}`,
+        qualityButtonLabel(right, cachedKeys),
         encodeCallbackData({
           version: "1",
           requestId,
@@ -144,8 +156,9 @@ function buildMainKeyboard(requestId: string, qualityOptions: QualityOption[]): 
     keyboard.row();
   }
 
+  const audioCached = cachedKeys.has("audio_mp3::");
   return keyboard.text(
-    "🎵 Audio",
+    audioCached ? "🎵 Audio (⚡️)" : "🎵 Audio",
     encodeCallbackData({
       version: "1",
       requestId,
@@ -235,7 +248,8 @@ async function sendOrUpdateRequestCard(
   checkingMessageId: number
 ): Promise<void> {
   const caption = buildRequestCard(request);
-  const replyMarkup = buildMainKeyboard(request.requestId, request.qualityOptions);
+  const cachedKeys = await repository.findCachedKeysForUrl(request.sourceUrl).catch(() => new Set<string>());
+  const replyMarkup = buildMainKeyboard(request.requestId, request.qualityOptions, cachedKeys);
 
   if (request.thumbnailUrl) {
     try {
@@ -282,8 +296,11 @@ async function updateCardView(
     ? buildRequestCard(request)
     : buildLanguageSelectionCard(request, view.requestedMode, view.selectedQuality);
 
+  const backCachedKeys = view.kind === "main"
+    ? await repository.findCachedKeysForUrl(request.sourceUrl).catch(() => new Set<string>())
+    : new Set<string>();
   const replyMarkup = view.kind === "main"
-    ? buildMainKeyboard(request.requestId, request.qualityOptions)
+    ? buildMainKeyboard(request.requestId, request.qualityOptions, backCachedKeys)
     : buildAudioLanguageKeyboard(request.requestId, view.requestedMode, view.selectedQuality, request.audioTrackOptions);
 
   if ("photo" in message && Array.isArray(message.photo)) {
@@ -437,22 +454,6 @@ bot.on("callback_query:data", async (ctx) => {
       return;
     }
 
-    const inWindow = await registerRequestInWindow(
-      redis,
-      ctx.from.id,
-      env.RATE_LIMIT_WINDOW_REQUESTS,
-      env.RATE_LIMIT_WINDOW_MINUTES
-    );
-
-    if (!inWindow.ok) {
-      await releaseRequestClaim(redis, request.requestId);
-      await ctx.answerCallbackQuery({
-        text: `Слишком много запросов. Повторите через ${inWindow.retryAfterSeconds} сек.`,
-        show_alert: true
-      });
-      return;
-    }
-
     const activeSlot = await acquireActiveSlot(
       redis,
       ctx.from.id,
@@ -469,7 +470,7 @@ bot.on("callback_query:data", async (ctx) => {
       return;
     }
 
-    const statusMessage = await ctx.reply("Ставлю задачу в очередь...");
+    const statusMessage = await ctx.reply("🔍 Подготавливаю загрузку...");
 
     const createdJob = await repository.createDownloadJob({
       telegramUserId: ctx.from.id,
@@ -509,7 +510,7 @@ bot.on("callback_query:data", async (ctx) => {
       await ctx.api.editMessageReplyMarkup(chatId, callbackMessageId).catch(() => undefined);
     }
 
-    await ctx.api.editMessageText(chatId, statusMessage.message_id, "Задача поставлена в очередь.");
+    await ctx.api.editMessageText(chatId, statusMessage.message_id, "⏳ В очереди...");
     await ctx.answerCallbackQuery({ text: "Скачивание запущено." });
   } catch (error) {
     await releaseRequestClaim(redis, request.requestId);

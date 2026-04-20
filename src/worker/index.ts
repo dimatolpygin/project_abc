@@ -28,8 +28,9 @@ const telegram = new LocalTelegramApiClient({
 
 function buildProgressBar(progressPercent: number): string {
   const clamped = Math.max(0, Math.min(100, progressPercent));
-  const filled = Math.round(clamped / 10);
-  return `[${"#".repeat(filled)}${".".repeat(10 - filled)}] ${clamped}%`;
+  const filled = Math.round(clamped / 5);
+  const empty = 20 - filled;
+  return `${"█".repeat(filled)}${"░".repeat(empty)} ${clamped}%`;
 }
 
 async function editStatusMessage(chatId: number | string, messageId: number, text: string): Promise<void> {
@@ -55,12 +56,46 @@ async function processJob(payload: QueueJobPayload): Promise<void> {
   let localPathToCleanup: string | null = null;
   let lastProgressText: string | null = null;
 
+  const cacheQualityLabel = payload.selectedQuality?.requestedQuality ?? "";
+  const cacheAudioLanguage = payload.selectedAudioTrack?.language ?? "";
+
+  const caption = truncateCaption(buildDeliveredCaption({
+    title: payload.sourceTitle,
+    sourceUrl: payload.sourceUrl,
+    qualityLabel: formatRequestedQualityLabel(payload.selectedQuality, payload.selectedAudioTrack, payload.requestedMode),
+    audioTrack: payload.selectedAudioTrack,
+    requestedMode: payload.requestedMode
+  }));
+
   try {
+    // Проверяем кэш
+    const cached = await repository.findMediaCache(
+      payload.sourceUrl,
+      payload.requestedMode,
+      cacheQualityLabel,
+      cacheAudioLanguage
+    ).catch(() => null);
+
+    if (cached) {
+      childLogger.info({ fileId: cached.telegramFileId }, "Cache hit — sending cached file_id");
+      await editStatusMessage(payload.chatId, payload.statusMessageId, `⚡️ Из кэша...\n${buildProgressBar(100)}`);
+
+      if (cached.outputKind === "audio") {
+        await telegram.sendAudioByFileId(payload.chatId, cached.telegramFileId, caption);
+      } else {
+        await telegram.sendVideoByFileId(payload.chatId, cached.telegramFileId, caption);
+      }
+
+      await repository.updateDownloadJob(payload.jobId, { status: "done", progress: 100 });
+      await editStatusMessage(payload.chatId, payload.statusMessageId, `✅ Готово!\n${buildProgressBar(100)}`);
+      return;
+    }
+
     await repository.updateDownloadJob(payload.jobId, {
       status: "downloading",
       progress: 10
     });
-    await editStatusMessage(payload.chatId, payload.statusMessageId, "Скачиваю исходный файл...");
+    await editStatusMessage(payload.chatId, payload.statusMessageId, `⬇️ Скачиваю...\n${buildProgressBar(10)}`);
 
     const download = await downloadMedia({
       env,
@@ -77,7 +112,7 @@ async function processJob(payload: QueueJobPayload): Promise<void> {
           progress: normalizedProgress
         });
 
-        const progressText = `Скачиваю исходный файл...\n${buildProgressBar(normalizedProgress)}`;
+        const progressText = `⬇️ Скачиваю...\n${buildProgressBar(normalizedProgress)}`;
         if (progressText !== lastProgressText) {
           lastProgressText = progressText;
           await editStatusMessage(payload.chatId, payload.statusMessageId, progressText);
@@ -97,30 +132,34 @@ async function processJob(payload: QueueJobPayload): Promise<void> {
     await editStatusMessage(
       payload.chatId,
       payload.statusMessageId,
-      download.outputKind === "audio" ? "Готовлю MP3 и отправляю в Telegram..." : "Отправляю видео в Telegram..."
+      download.outputKind === "audio" ? `🎵 Готовлю MP3...\n${buildProgressBar(90)}` : `📤 Отправляю в Telegram...\n${buildProgressBar(95)}`
     );
-
-    const caption = truncateCaption(buildDeliveredCaption({
-      title: payload.sourceTitle,
-      sourceUrl: payload.sourceUrl,
-      qualityLabel: formatRequestedQualityLabel(payload.selectedQuality, payload.selectedAudioTrack, payload.requestedMode),
-      audioTrack: payload.selectedAudioTrack,
-      requestedMode: payload.requestedMode
-    }));
 
     childLogger.info({ localPath: download.localPath }, "Uploading file to local Telegram Bot API");
 
+    let fileId: string;
     if (download.outputKind === "audio") {
-      await telegram.sendAudioFromPath(payload.chatId, download.localPath, caption);
+      fileId = await telegram.sendAudioFromPath(payload.chatId, download.localPath, caption);
     } else {
-      await telegram.sendVideoFromPath(payload.chatId, download.localPath, caption);
+      fileId = await telegram.sendVideoFromPath(payload.chatId, download.localPath, caption);
+    }
+
+    if (fileId) {
+      await repository.saveMediaCache(
+        payload.sourceUrl,
+        payload.requestedMode,
+        cacheQualityLabel,
+        cacheAudioLanguage,
+        fileId,
+        download.outputKind
+      ).catch((err: unknown) => childLogger.warn({ err }, "Failed to save media cache"));
     }
 
     await repository.updateDownloadJob(payload.jobId, {
       status: "done",
       progress: 100
     });
-    await editStatusMessage(payload.chatId, payload.statusMessageId, "Готово. Файл отправлен.");
+    await editStatusMessage(payload.chatId, payload.statusMessageId, `✅ Готово!\n${buildProgressBar(100)}`);
   } catch (error) {
     childLogger.error({ error }, "Job failed");
     await repository.updateDownloadJob(payload.jobId, {

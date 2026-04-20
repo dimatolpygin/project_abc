@@ -44,6 +44,7 @@ export const EnvSchema = z.object({
   FFMPEG_PATH: z.string().optional(),
   YTDLP_CONFIG_FILE: z.string().optional(),
   YTDLP_COOKIES_FILE: z.string().optional(),
+  YTDLP_COOKIES_FROM_BROWSER: z.string().optional(),
   YTDLP_PROXY: z.string().optional(),
   YTDLP_JS_RUNTIME: z.string().optional(),
   TELEGRAM_FILE_PATH_BASE: z.string().optional()

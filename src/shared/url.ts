@@ -82,6 +82,12 @@ export function detectPlatform(sourceUrl: string, extractorKey?: string | null):
   return PlatformSchema.enum.generic;
 }
 
+export function formatBytes(bytes: number): string {
+  if (bytes >= 1_073_741_824) return `${(bytes / 1_073_741_824).toFixed(1)} ГБ`;
+  if (bytes >= 1_048_576) return `${Math.round(bytes / 1_048_576)} МБ`;
+  return `${Math.round(bytes / 1024)} КБ`;
+}
+
 export function formatDuration(seconds: number | null): string {
   if (seconds === null) {
     return "неизвестно";

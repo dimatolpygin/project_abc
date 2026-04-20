@@ -28,6 +28,11 @@ export interface UpdateDownloadJobInput {
   fileSizeBytes?: number | null;
 }
 
+export interface MediaCacheEntry {
+  telegramFileId: string;
+  outputKind: "video" | "audio";
+}
+
 export class AppRepository {
   constructor(private readonly supabase: SupabaseClient) {}
 
@@ -71,6 +76,64 @@ export class AppRepository {
     }
 
     return data;
+  }
+
+  async findCachedKeysForUrl(sourceUrl: string): Promise<Set<string>> {
+    const { data } = await this.supabase
+      .from("media_cache")
+      .select("requested_mode, quality_label, audio_language")
+      .eq("source_url", sourceUrl);
+
+    const keys = new Set<string>();
+    for (const row of data ?? []) {
+      keys.add(`${row.requested_mode as string}:${row.quality_label as string}:${row.audio_language as string}`);
+    }
+    return keys;
+  }
+
+  async findMediaCache(
+    sourceUrl: string,
+    requestedMode: string,
+    qualityLabel: string,
+    audioLanguage: string
+  ): Promise<MediaCacheEntry | null> {
+    const { data, error } = await this.supabase
+      .from("media_cache")
+      .select("telegram_file_id, output_kind")
+      .eq("source_url", sourceUrl)
+      .eq("requested_mode", requestedMode)
+      .eq("quality_label", qualityLabel)
+      .eq("audio_language", audioLanguage)
+      .maybeSingle();
+
+    if (error || !data) return null;
+    return {
+      telegramFileId: data.telegram_file_id as string,
+      outputKind: data.output_kind as "video" | "audio"
+    };
+  }
+
+  async saveMediaCache(
+    sourceUrl: string,
+    requestedMode: string,
+    qualityLabel: string,
+    audioLanguage: string,
+    telegramFileId: string,
+    outputKind: "video" | "audio"
+  ): Promise<void> {
+    const { error } = await this.supabase.from("media_cache").upsert(
+      {
+        source_url: sourceUrl,
+        requested_mode: requestedMode,
+        quality_label: qualityLabel,
+        audio_language: audioLanguage,
+        telegram_file_id: telegramFileId,
+        output_kind: outputKind
+      },
+      { onConflict: "source_url,requested_mode,quality_label,audio_language" }
+    );
+
+    if (error) throw error;
   }
 
   async updateDownloadJob(jobId: string, patch: UpdateDownloadJobInput): Promise<void> {

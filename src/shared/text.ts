@@ -39,6 +39,10 @@ function languageBadge(audioTrack: AudioTrackOption | null): string {
   return audioTrack.language === "ru" ? " 🇷🇺" : " 🇬🇧";
 }
 
+function escapeHtml(text: string): string {
+  return text.replace(/&/gu, "&amp;").replace(/</gu, "&lt;").replace(/>/gu, "&gt;");
+}
+
 export function buildDeliveredCaption(input: {
   title: string;
   sourceUrl: string;
@@ -46,7 +50,7 @@ export function buildDeliveredCaption(input: {
   audioTrack: AudioTrackOption | null;
   requestedMode: RequestedMode;
 }): string {
-  const lines = [`🍿 ${input.title}`, "", `🔗 ${input.sourceUrl}`];
+  const lines = [`🍿 <code>${escapeHtml(input.title)}</code>`, "", `🔗 ${input.sourceUrl}`];
 
   if (input.requestedMode === "audio_mp3") {
     lines.push(`🎵 MP3${languageBadge(input.audioTrack)}`);
@@ -54,7 +58,7 @@ export function buildDeliveredCaption(input: {
     lines.push(`🎬 ${input.qualityLabel}${languageBadge(input.audioTrack)}`);
   }
 
-  lines.push("Автор: https://kwork.ru/user/anastasia_n8n_dev");
+  lines.push(`\n<b>Автор_бота:</b> <a href="https://kwork.ru/user/anastasia_n8n_dev">anastasia_n8n_dev</a>`);
   return lines.join("\n");
 }
 

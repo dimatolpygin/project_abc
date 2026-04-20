@@ -101,14 +101,20 @@ function buildCommonArgs(env: Env, options: { includeCookies: boolean }): string
   args.push("--socket-timeout", "30");
   args.push("--retries", "3");
   const configPath = resolveConfiguredPath(env.YTDLP_CONFIG_FILE);
-  const cookiesPath = options.includeCookies ? resolveConfiguredPath(env.YTDLP_COOKIES_FILE) : null;
 
   if (configPath) {
     args.push("--config-location", configPath);
   }
 
-  if (cookiesPath) {
-    args.push("--cookies", cookiesPath);
+  if (options.includeCookies) {
+    const browserName = env.YTDLP_COOKIES_FROM_BROWSER?.trim();
+    const cookiesPath = resolveConfiguredPath(env.YTDLP_COOKIES_FILE);
+
+    if (browserName) {
+      args.push("--cookies-from-browser", browserName);
+    } else if (cookiesPath) {
+      args.push("--cookies", cookiesPath);
+    }
   }
 
   if (env.YTDLP_PROXY?.trim()) {
@@ -260,6 +266,10 @@ async function mapYtDlpErrorToUserMessageWithDiagnostics(error: unknown, stderr:
   const baseMessage = mapYtDlpErrorToUserMessage(error, stderr);
 
   if (!isYoutubeAuthError(error, stderr)) {
+    return baseMessage;
+  }
+
+  if (env.YTDLP_COOKIES_FROM_BROWSER?.trim()) {
     return baseMessage;
   }
 
