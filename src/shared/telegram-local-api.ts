@@ -50,7 +50,7 @@ export class LocalTelegramApiClient {
   }
 
   private async buildFileForm(
-    fieldName: "document" | "audio",
+    fieldName: "document" | "audio" | "video",
     chatId: number | string,
     localPath: string,
     caption?: string
@@ -64,6 +64,10 @@ export class LocalTelegramApiClient {
 
     if (caption) {
       form.set("caption", caption);
+    }
+
+    if (fieldName === "video") {
+      form.set("supports_streaming", "true");
     }
 
     return form;
@@ -83,5 +87,9 @@ export class LocalTelegramApiClient {
 
   async sendAudioFromPath(chatId: number | string, localPath: string, caption?: string): Promise<void> {
     await this.requestForm("sendAudio", await this.buildFileForm("audio", chatId, localPath, caption));
+  }
+
+  async sendVideoFromPath(chatId: number | string, localPath: string, caption?: string): Promise<void> {
+    await this.requestForm("sendVideo", await this.buildFileForm("video", chatId, localPath, caption));
   }
 }

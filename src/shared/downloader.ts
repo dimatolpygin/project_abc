@@ -7,7 +7,7 @@ import { resolveFfmpegPath, resolveYtDlpPath } from "./binaries.js";
 import { UserVisibleError } from "./errors.js";
 import { assertWithinUploadLimit, selectDownloadPlan } from "./format-selector.js";
 import { detectPlatform } from "./url.js";
-import type { Env, QualityOption, RequestedMode, VideoFormat, VideoMetadata } from "./types.js";
+import type { AudioTrackOption, Env, QualityOption, RequestedMode, VideoFormat, VideoMetadata } from "./types.js";
 import { VideoMetadataSchema } from "./types.js";
 
 interface DownloadMediaInput {
@@ -15,6 +15,7 @@ interface DownloadMediaInput {
   sourceUrl: string;
   requestedMode: RequestedMode;
   selectedQuality?: QualityOption | null;
+  selectedAudioTrack?: AudioTrackOption | null;
   jobId: string;
   logger: Logger;
   onProgress?: (progressPercent: number) => Promise<void> | void;
@@ -402,7 +403,9 @@ function simplifyFormats(rawFormats: unknown[]): VideoFormat[] {
       hasAudio: typeof format.acodec === "string" && format.acodec !== "none",
       formatNote: typeof format.format_note === "string" ? format.format_note : null,
       protocol: typeof format.protocol === "string" ? format.protocol : null,
-      tbrKbps: typeof format.tbr === "number" ? format.tbr : null
+      tbrKbps: typeof format.tbr === "number" ? format.tbr : null,
+      language: typeof format.language === "string" ? format.language : null,
+      languagePreference: typeof format.language_preference === "number" ? format.language_preference : null
     }));
 }
 
@@ -494,7 +497,12 @@ async function findLargestMediaFile(outputDir: string): Promise<string> {
 
 export async function downloadMedia(input: DownloadMediaInput): Promise<DownloadResult> {
   const maxUploadBytes = input.env.MAX_UPLOAD_MB * 1024 * 1024;
-  const plan = selectDownloadPlan(input.requestedMode, maxUploadBytes, input.selectedQuality ?? null);
+  const plan = selectDownloadPlan(
+    input.requestedMode,
+    maxUploadBytes,
+    input.selectedQuality ?? null,
+    input.selectedAudioTrack ?? null
+  );
   const outputDir = path.join(input.env.DOWNLOAD_DIR, input.jobId);
   const ytdlp = buildYtDlpWrap(input.env);
   const ffmpegPath = resolveFfmpegPath(input.env);

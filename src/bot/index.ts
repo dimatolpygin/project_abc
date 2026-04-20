@@ -1,9 +1,16 @@
 import crypto from "node:crypto";
-import { Bot, InlineKeyboard } from "grammy";
+import { Bot, InlineKeyboard, type Context } from "grammy";
 import { loadConfig } from "../shared/config.js";
 import { fetchMetadata } from "../shared/downloader.js";
 import { toUserMessage } from "../shared/errors.js";
-import { assertHasQualityOptions, getQualityOptionById } from "../shared/format-selector.js";
+import {
+  assertHasQualityOptions,
+  buildAudioTrackOptions,
+  formatRequestedQualityLabel,
+  getAudioTrackByLanguage,
+  getQualityOptionById,
+  shouldPromptForAudioLanguage
+} from "../shared/format-selector.js";
 import { createLogger } from "../shared/logging.js";
 import { createDownloadQueue } from "../shared/queue.js";
 import { createRedisClient } from "../shared/redis.js";
@@ -20,13 +27,15 @@ import {
   releaseRequestClaim
 } from "../shared/state-cache.js";
 import { createSupabaseClient } from "../shared/supabase.js";
-import { buildHelpText, buildRequestCard } from "../shared/text.js";
+import { buildHelpText, buildLanguageSelectionCard, buildRequestCard } from "../shared/text.js";
 import {
   decodeCallbackData,
   encodeCallbackData,
   QueueJobPayloadSchema,
+  type AudioTrackOption,
   type DownloadRequestCache,
-  type QualityOption
+  type QualityOption,
+  type RequestedMode
 } from "../shared/types.js";
 import { extractFirstUrl, looksLikePlaylistUrl, normalizeSourceUrl } from "../shared/url.js";
 
@@ -43,32 +52,122 @@ const bot = new Bot(env.BOT_TOKEN, {
   }
 });
 
-function buildKeyboard(requestId: string, qualityOptions: QualityOption[]): InlineKeyboard {
+type BotContext = Context;
+
+function buildMainKeyboard(requestId: string, qualityOptions: QualityOption[]): InlineKeyboard {
   const now = Date.now();
   const keyboard = new InlineKeyboard();
 
-  for (const qualityOption of qualityOptions) {
-    keyboard
-      .text(
-        qualityOption.label,
+  for (let index = 0; index < qualityOptions.length; index += 2) {
+    const left = qualityOptions[index];
+    const right = qualityOptions[index + 1];
+
+    if (!left) {
+      continue;
+    }
+
+    keyboard.text(
+      `🎬 ${left.label}`,
+      encodeCallbackData({
+        version: "1",
+        requestId,
+        action: "go",
+        mode: "video_quality",
+        optionId: left.id,
+        audioLanguage: null,
+        issuedAt: now
+      })
+    );
+
+    if (right) {
+      keyboard.text(
+        `🎬 ${right.label}`,
         encodeCallbackData({
           version: "1",
           requestId,
+          action: "go",
           mode: "video_quality",
-          optionId: qualityOption.id,
+          optionId: right.id,
+          audioLanguage: null,
           issuedAt: now
         })
-      )
-      .row();
+      );
+    }
+
+    keyboard.row();
   }
 
   return keyboard.text(
-    "MP3",
+    "🎵 Audio",
     encodeCallbackData({
       version: "1",
       requestId,
+      action: "go",
       mode: "audio_mp3",
       optionId: null,
+      audioLanguage: null,
+      issuedAt: now
+    })
+  );
+}
+
+function buildAudioLanguageKeyboard(
+  requestId: string,
+  requestedMode: RequestedMode,
+  selectedQuality: QualityOption | null,
+  audioTrackOptions: AudioTrackOption[]
+): InlineKeyboard {
+  const now = Date.now();
+  const keyboard = new InlineKeyboard();
+
+  for (let index = 0; index < audioTrackOptions.length; index += 2) {
+    const left = audioTrackOptions[index];
+    const right = audioTrackOptions[index + 1];
+
+    if (!left) {
+      continue;
+    }
+
+    keyboard.text(
+      left.label,
+      encodeCallbackData({
+        version: "1",
+        requestId,
+        action: "go",
+        mode: requestedMode,
+        optionId: selectedQuality?.id ?? null,
+        audioLanguage: left.language,
+        issuedAt: now
+      })
+    );
+
+    if (right) {
+      keyboard.text(
+        right.label,
+        encodeCallbackData({
+          version: "1",
+          requestId,
+          action: "go",
+          mode: requestedMode,
+          optionId: selectedQuality?.id ?? null,
+          audioLanguage: right.language,
+          issuedAt: now
+        })
+      );
+    }
+
+    keyboard.row();
+  }
+
+  return keyboard.text(
+    "↩ Back",
+    encodeCallbackData({
+      version: "1",
+      requestId,
+      action: "back",
+      mode: null,
+      optionId: null,
+      audioLanguage: null,
       issuedAt: now
     })
   );
@@ -79,6 +178,63 @@ async function upsertTelegramUser(input: { id: number; username?: string; first_
     telegramUserId: input.id,
     username: input.username ?? null,
     firstName: input.first_name ?? null
+  });
+}
+
+async function sendOrUpdateRequestCard(
+  ctx: BotContext,
+  chatId: number | string,
+  request: DownloadRequestCache,
+  checkingMessageId: number
+): Promise<void> {
+  const caption = buildRequestCard(request);
+  const replyMarkup = buildMainKeyboard(request.requestId, request.qualityOptions);
+
+  if (request.thumbnailUrl) {
+    await ctx.replyWithPhoto(request.thumbnailUrl, {
+      caption,
+      reply_markup: replyMarkup
+    });
+    await ctx.api.deleteMessage(chatId, checkingMessageId).catch(() => undefined);
+    return;
+  }
+
+  await ctx.api.editMessageText(chatId, checkingMessageId, caption, {
+    reply_markup: replyMarkup
+  });
+}
+
+async function updateCardView(
+  ctx: BotContext,
+  chatId: number | string,
+  request: DownloadRequestCache,
+  view:
+    | { kind: "main" }
+    | { kind: "language"; requestedMode: RequestedMode; selectedQuality: QualityOption | null }
+): Promise<void> {
+  const message = ctx.callbackQuery?.message;
+  if (!message) {
+    return;
+  }
+
+  const caption = view.kind === "main"
+    ? buildRequestCard(request)
+    : buildLanguageSelectionCard(request, view.requestedMode, view.selectedQuality);
+
+  const replyMarkup = view.kind === "main"
+    ? buildMainKeyboard(request.requestId, request.qualityOptions)
+    : buildAudioLanguageKeyboard(request.requestId, view.requestedMode, view.selectedQuality, request.audioTrackOptions);
+
+  if ("photo" in message && Array.isArray(message.photo)) {
+    await ctx.api.editMessageCaption(chatId, message.message_id, {
+      caption,
+      reply_markup: replyMarkup
+    });
+    return;
+  }
+
+  await ctx.api.editMessageText(chatId, message.message_id, caption, {
+    reply_markup: replyMarkup
   });
 }
 
@@ -105,7 +261,7 @@ bot.on("message:text", async (ctx) => {
 
   const foundUrl = extractFirstUrl(ctx.message.text);
   if (!foundUrl) {
-    await ctx.reply("Пришлите ссылку на видео, и я подготовлю список доступных качеств.");
+    await ctx.reply("Пришлите ссылку на видео, и я подготовлю карточку со всеми доступными вариантами.");
     return;
   }
 
@@ -127,7 +283,8 @@ bot.on("message:text", async (ctx) => {
 
   try {
     const metadata = await fetchMetadata(normalizedUrl, env, logger.child({ sourceUrl: normalizedUrl }));
-    const qualityOptions = assertHasQualityOptions(metadata, maxUploadBytes);
+    const audioTrackOptions = buildAudioTrackOptions(metadata, maxUploadBytes);
+    const qualityOptions = assertHasQualityOptions(metadata, maxUploadBytes, audioTrackOptions);
     const requestId = crypto.randomUUID();
     const request: DownloadRequestCache = {
       requestId,
@@ -139,14 +296,12 @@ bot.on("message:text", async (ctx) => {
       platform: metadata.platform,
       extractorKey: metadata.extractorKey,
       qualityOptions,
+      audioTrackOptions,
       createdAt: new Date().toISOString()
     };
 
     await cacheDownloadRequest(redis, request, env.CALLBACK_TTL_MINUTES * 60);
-
-    await ctx.api.editMessageText(ctx.chat.id, checkingMessage.message_id, buildRequestCard(request), {
-      reply_markup: buildKeyboard(requestId, qualityOptions)
-    });
+    await sendOrUpdateRequestCard(ctx, ctx.chat.id, request, checkingMessage.message_id);
   } catch (error) {
     await ctx.api.editMessageText(ctx.chat.id, checkingMessage.message_id, toUserMessage(error));
   }
@@ -181,9 +336,14 @@ bot.on("callback_query:data", async (ctx) => {
     return;
   }
 
-  const claimed = await claimRequest(redis, request.requestId, env.CALLBACK_TTL_MINUTES * 60);
-  if (!claimed) {
-    await ctx.answerCallbackQuery({ text: "Эта ссылка уже обрабатывается.", show_alert: true });
+  if (callback.action === "back") {
+      await updateCardView(ctx, chatId, request, { kind: "main" });
+    await ctx.answerCallbackQuery();
+    return;
+  }
+
+  if (!callback.mode) {
+    await ctx.answerCallbackQuery({ text: "Не удалось понять действие кнопки.", show_alert: true });
     return;
   }
 
@@ -191,6 +351,30 @@ bot.on("callback_query:data", async (ctx) => {
     const selectedQuality = callback.mode === "video_quality"
       ? getQualityOptionById(request.qualityOptions, callback.optionId)
       : null;
+
+    const needsLanguagePrompt = callback.mode === "video_quality"
+      ? selectedQuality !== null && shouldPromptForAudioLanguage(selectedQuality, request.audioTrackOptions)
+      : request.audioTrackOptions.length > 0;
+
+    if (needsLanguagePrompt && callback.audioLanguage === null) {
+      await updateCardView(ctx, chatId, request, {
+        kind: "language",
+        requestedMode: callback.mode,
+        selectedQuality
+      });
+      await ctx.answerCallbackQuery({ text: "Выберите язык аудио." });
+      return;
+    }
+
+    const selectedAudioTrack = callback.audioLanguage
+      ? getAudioTrackByLanguage(request.audioTrackOptions, callback.audioLanguage)
+      : null;
+
+    const claimed = await claimRequest(redis, request.requestId, env.CALLBACK_TTL_MINUTES * 60);
+    if (!claimed) {
+      await ctx.answerCallbackQuery({ text: "Эта ссылка уже обрабатывается.", show_alert: true });
+      return;
+    }
 
     const inWindow = await registerRequestInWindow(
       redis,
@@ -233,7 +417,7 @@ bot.on("callback_query:data", async (ctx) => {
       sourceTitle: request.title,
       platform: request.platform,
       requestedMode: callback.mode,
-      requestedQuality: selectedQuality?.requestedQuality ?? null,
+      requestedQuality: formatRequestedQualityLabel(selectedQuality, selectedAudioTrack, callback.mode),
       status: "queued",
       progress: 0,
       statusMessageId: statusMessage.message_id
@@ -247,6 +431,7 @@ bot.on("callback_query:data", async (ctx) => {
       sourceUrl: request.sourceUrl,
       requestedMode: callback.mode,
       selectedQuality,
+      selectedAudioTrack,
       statusMessageId: statusMessage.message_id,
       correlationId: buildCorrelationId(chatId, ctx.from.id, request.requestId),
       sourceTitle: request.title

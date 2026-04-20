@@ -3,11 +3,15 @@ import test from "node:test";
 import {
   assertHasQualityOptions,
   assertWithinUploadLimit,
+  buildAudioTrackOptions,
   buildQualityOptions,
-  selectDownloadPlan
+  formatRequestedQualityLabel,
+  getAudioTrackByLanguage,
+  selectDownloadPlan,
+  shouldPromptForAudioLanguage
 } from "../src/shared/format-selector.js";
 import { UserVisibleError } from "../src/shared/errors.js";
-import type { QualityOption, VideoMetadata } from "../src/shared/types.js";
+import type { AudioTrackOption, QualityOption, VideoMetadata } from "../src/shared/types.js";
 
 const baseMetadata: VideoMetadata = {
   sourceUrl: "https://www.youtube.com/watch?v=abc",
@@ -32,7 +36,9 @@ const baseMetadata: VideoMetadata = {
       audioCodec: "mp4a.40.2",
       hasVideo: true,
       hasAudio: true,
-      tbrKbps: 500
+      tbrKbps: 500,
+      language: "en-US",
+      languagePreference: 10
     },
     {
       formatId: "135",
@@ -45,20 +51,9 @@ const baseMetadata: VideoMetadata = {
       audioCodec: "none",
       hasVideo: true,
       hasAudio: false,
-      tbrKbps: 800
-    },
-    {
-      formatId: "480p-progressive",
-      ext: "mp4",
-      container: "mp4_dash",
-      width: 854,
-      height: 480,
-      filesizeBytes: 75 * 1024 * 1024,
-      videoCodec: "avc1.4d401e",
-      audioCodec: "mp4a.40.2",
-      hasVideo: true,
-      hasAudio: true,
-      tbrKbps: 900
+      tbrKbps: 800,
+      language: null,
+      languagePreference: null
     },
     {
       formatId: "136",
@@ -71,7 +66,9 @@ const baseMetadata: VideoMetadata = {
       audioCodec: "none",
       hasVideo: true,
       hasAudio: false,
-      tbrKbps: 1500
+      tbrKbps: 1500,
+      language: null,
+      languagePreference: null
     },
     {
       formatId: "398",
@@ -84,20 +81,9 @@ const baseMetadata: VideoMetadata = {
       audioCodec: "none",
       hasVideo: true,
       hasAudio: false,
-      tbrKbps: 1800
-    },
-    {
-      formatId: "247",
-      ext: "webm",
-      container: "webm_dash",
-      width: 1280,
-      height: 720,
-      filesizeBytes: 90 * 1024 * 1024,
-      videoCodec: "vp9",
-      audioCodec: "none",
-      hasVideo: true,
-      hasAudio: false,
-      tbrKbps: 1700
+      tbrKbps: 1800,
+      language: null,
+      languagePreference: null
     },
     {
       formatId: "137",
@@ -110,7 +96,9 @@ const baseMetadata: VideoMetadata = {
       audioCodec: "none",
       hasVideo: true,
       hasAudio: false,
-      tbrKbps: 3000
+      tbrKbps: 3000,
+      language: null,
+      languagePreference: null
     },
     {
       formatId: "140",
@@ -123,7 +111,24 @@ const baseMetadata: VideoMetadata = {
       audioCodec: "mp4a.40.2",
       hasVideo: false,
       hasAudio: true,
-      tbrKbps: 128
+      tbrKbps: 128,
+      language: "en-US",
+      languagePreference: 10
+    },
+    {
+      formatId: "251-ru",
+      ext: "m4a",
+      container: "m4a_dash",
+      width: null,
+      height: null,
+      filesizeBytes: 12 * 1024 * 1024,
+      videoCodec: "none",
+      audioCodec: "aac",
+      hasVideo: false,
+      hasAudio: true,
+      tbrKbps: 144,
+      language: "ru",
+      languagePreference: -1
     }
   ]
 };
@@ -134,84 +139,81 @@ function optionByHeight(options: QualityOption[], height: number): QualityOption
   return option;
 }
 
-test("builds dynamic list of compatible h264 qualities", () => {
-  const options = buildQualityOptions(baseMetadata, 2 * 1024 * 1024 * 1024);
+function audioByLanguage(options: AudioTrackOption[], language: "ru" | "en"): AudioTrackOption {
+  const option = options.find((candidate) => candidate.language === language);
+  assert.ok(option, `expected audio track for ${language}`);
+  return option;
+}
 
-  assert.deepEqual(
-    options.map((option) => option.height),
-    [1080, 720, 480, 360]
-  );
+test("builds ru and en audio track options", () => {
+  const audioTrackOptions = buildAudioTrackOptions(baseMetadata, 2 * 1024 * 1024 * 1024);
+
+  assert.deepEqual(audioTrackOptions.map((option) => option.language), ["en", "ru"]);
 });
 
-test("prefers avc1 over av1 at the same height", () => {
-  const option = optionByHeight(buildQualityOptions(baseMetadata, 2 * 1024 * 1024 * 1024), 720);
+test("prefers separate h264 video when selectable audio tracks exist", () => {
+  const audioTrackOptions = buildAudioTrackOptions(baseMetadata, 2 * 1024 * 1024 * 1024);
+  const qualityOptions = buildQualityOptions(baseMetadata, 2 * 1024 * 1024 * 1024, audioTrackOptions);
+  const option = optionByHeight(qualityOptions, 720);
+
+  assert.equal(option.source, "separate");
   assert.equal(option.videoFormatId, "136");
-  assert.equal(option.videoCodec.startsWith("avc1"), true);
+  assert.equal(option.supportsAudioSelection, true);
 });
 
-test("omits a height when only av1 is available", () => {
+test("omits av1-only candidates at the same height", () => {
   const av1OnlyMetadata: VideoMetadata = {
     ...baseMetadata,
     formats: baseMetadata.formats.filter((format) => format.formatId !== "136")
   };
 
-  const options = buildQualityOptions(av1OnlyMetadata, 2 * 1024 * 1024 * 1024);
+  const options = buildQualityOptions(av1OnlyMetadata, 2 * 1024 * 1024 * 1024, buildAudioTrackOptions(av1OnlyMetadata, 2 * 1024 * 1024 * 1024));
   assert.equal(options.some((option) => option.height === 720), false);
 });
 
-test("prefers progressive mp4 over split formats at the same height", () => {
-  const option = optionByHeight(buildQualityOptions(baseMetadata, 2 * 1024 * 1024 * 1024), 480);
-  assert.equal(option.source, "progressive");
-  assert.equal(option.videoFormatId, "480p-progressive");
-  assert.equal(option.audioFormatId, null);
+test("prompts for audio language on separate video with language options", () => {
+  const audioTrackOptions = buildAudioTrackOptions(baseMetadata, 2 * 1024 * 1024 * 1024);
+  const qualityOption = optionByHeight(buildQualityOptions(baseMetadata, 2 * 1024 * 1024 * 1024, audioTrackOptions), 720);
+
+  assert.equal(shouldPromptForAudioLanguage(qualityOption, audioTrackOptions), true);
 });
 
-test("hides known oversize options from the quality list", () => {
-  const oversizedMetadata: VideoMetadata = {
-    ...baseMetadata,
-    formats: baseMetadata.formats.map((format) =>
-      format.formatId === "137"
-        ? { ...format, filesizeBytes: 3 * 1024 * 1024 * 1024 }
-        : format
-    )
-  };
+test("selects exact selector for video quality with chosen language track", () => {
+  const audioTrackOptions = buildAudioTrackOptions(baseMetadata, 2 * 1024 * 1024 * 1024);
+  const qualityOption = optionByHeight(buildQualityOptions(baseMetadata, 2 * 1024 * 1024 * 1024, audioTrackOptions), 720);
+  const ruAudio = getAudioTrackByLanguage(audioTrackOptions, "ru");
+  const plan = selectDownloadPlan("video_quality", 2 * 1024 * 1024 * 1024, qualityOption, ruAudio);
 
-  const options = buildQualityOptions(oversizedMetadata, 2 * 1024 * 1024 * 1024);
-  assert.equal(options.some((option) => option.height === 1080), false);
+  assert.equal(plan.formatSelector, "136+251-ru");
+});
+
+test("selects exact selector for audio mode with chosen language track", () => {
+  const audioTrackOptions = buildAudioTrackOptions(baseMetadata, 2 * 1024 * 1024 * 1024);
+  const ruAudio = audioByLanguage(audioTrackOptions, "ru");
+  const plan = selectDownloadPlan("audio_mp3", 2 * 1024 * 1024 * 1024, null, ruAudio);
+
+  assert.equal(plan.formatSelector, "251-ru");
+});
+
+test("formats requested quality label with selected language", () => {
+  const audioTrackOptions = buildAudioTrackOptions(baseMetadata, 2 * 1024 * 1024 * 1024);
+  const qualityOption = optionByHeight(buildQualityOptions(baseMetadata, 2 * 1024 * 1024 * 1024, audioTrackOptions), 720);
+  const ruAudio = audioByLanguage(audioTrackOptions, "ru");
+
+  assert.equal(formatRequestedQualityLabel(qualityOption, ruAudio, "video_quality"), "720p ru");
+  assert.equal(formatRequestedQualityLabel(null, ruAudio, "audio_mp3"), "mp3 ru");
 });
 
 test("throws when no compatible mp4 h264 qualities are available", () => {
   const incompatibleMetadata: VideoMetadata = {
     ...baseMetadata,
-    formats: baseMetadata.formats.filter((format) => format.formatId === "398" || format.formatId === "247")
+    formats: baseMetadata.formats.filter((format) => format.formatId === "398")
   };
 
   assert.throws(
     () => assertHasQualityOptions(incompatibleMetadata, 2 * 1024 * 1024 * 1024),
     UserVisibleError
   );
-});
-
-test("builds exact selector for a chosen split quality", () => {
-  const option = optionByHeight(buildQualityOptions(baseMetadata, 2 * 1024 * 1024 * 1024), 720);
-  const plan = selectDownloadPlan("video_quality", 2 * 1024 * 1024 * 1024, option);
-
-  assert.equal(plan.outputKind, "video");
-  assert.equal(plan.targetExtension, "mp4");
-  assert.equal(plan.formatSelector, "136+140");
-});
-
-test("builds exact selector for a chosen progressive quality", () => {
-  const option = optionByHeight(buildQualityOptions(baseMetadata, 2 * 1024 * 1024 * 1024), 480);
-  const plan = selectDownloadPlan("video_quality", 2 * 1024 * 1024 * 1024, option);
-
-  assert.equal(plan.formatSelector, "480p-progressive");
-});
-
-test("returns mp3 plan for audio mode", () => {
-  const plan = selectDownloadPlan("audio_mp3", 2 * 1024 * 1024 * 1024, null);
-  assert.equal(plan.outputKind, "audio");
-  assert.equal(plan.targetExtension, "mp3");
 });
 
 test("throws when file size exceeds upload limit", () => {

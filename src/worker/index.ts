@@ -5,6 +5,7 @@ import { loadConfig } from "../shared/config.js";
 import { startCleanupLoop } from "../shared/cleanup.js";
 import { downloadMedia } from "../shared/downloader.js";
 import { toUserMessage } from "../shared/errors.js";
+import { formatRequestedQualityLabel } from "../shared/format-selector.js";
 import { createLogger } from "../shared/logging.js";
 import { createDownloadQueue, DOWNLOAD_QUEUE_NAME } from "../shared/queue.js";
 import { createRedisClient } from "../shared/redis.js";
@@ -12,7 +13,7 @@ import { AppRepository } from "../shared/repositories.js";
 import { releaseActiveSlot } from "../shared/state-cache.js";
 import { createSupabaseClient } from "../shared/supabase.js";
 import { LocalTelegramApiClient } from "../shared/telegram-local-api.js";
-import { truncateCaption } from "../shared/text.js";
+import { buildDeliveredCaption, truncateCaption } from "../shared/text.js";
 import { QueueJobPayloadSchema, type QueueJobPayload } from "../shared/types.js";
 
 const env = loadConfig();
@@ -66,6 +67,7 @@ async function processJob(payload: QueueJobPayload): Promise<void> {
       sourceUrl: payload.sourceUrl,
       requestedMode: payload.requestedMode,
       selectedQuality: payload.selectedQuality,
+      selectedAudioTrack: payload.selectedAudioTrack,
       jobId: payload.jobId,
       logger: childLogger,
       onProgress: async (progressPercent) => {
@@ -95,17 +97,23 @@ async function processJob(payload: QueueJobPayload): Promise<void> {
     await editStatusMessage(
       payload.chatId,
       payload.statusMessageId,
-      download.outputKind === "audio" ? "Готовлю MP3 и отправляю в Telegram..." : "Отправляю файл в Telegram..."
+      download.outputKind === "audio" ? "Готовлю MP3 и отправляю в Telegram..." : "Отправляю видео в Telegram..."
     );
 
-    const caption = truncateCaption(payload.sourceTitle);
+    const caption = truncateCaption(buildDeliveredCaption({
+      title: payload.sourceTitle,
+      sourceUrl: payload.sourceUrl,
+      qualityLabel: formatRequestedQualityLabel(payload.selectedQuality, payload.selectedAudioTrack, payload.requestedMode),
+      audioTrack: payload.selectedAudioTrack,
+      requestedMode: payload.requestedMode
+    }));
 
     childLogger.info({ localPath: download.localPath }, "Uploading file to local Telegram Bot API");
 
     if (download.outputKind === "audio") {
       await telegram.sendAudioFromPath(payload.chatId, download.localPath, caption);
     } else {
-      await telegram.sendDocumentFromPath(payload.chatId, download.localPath, caption);
+      await telegram.sendVideoFromPath(payload.chatId, download.localPath, caption);
     }
 
     await repository.updateDownloadJob(payload.jobId, {

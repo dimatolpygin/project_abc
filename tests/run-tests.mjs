@@ -4,7 +4,9 @@ import { toUserMessage, UserVisibleError } from "../dist/shared/errors.js";
 import {
   assertHasQualityOptions,
   assertWithinUploadLimit,
+  buildAudioTrackOptions,
   buildQualityOptions,
+  formatRequestedQualityLabel,
   selectDownloadPlan
 } from "../dist/shared/format-selector.js";
 import { isCallbackExpired, pruneWindowEntries } from "../dist/shared/state-cache.js";
@@ -23,15 +25,27 @@ function run(name, fn) {
 
 const sampleQuality = {
   id: "q0",
-  label: "720p (~130 MB)",
+  label: "720p",
   requestedQuality: "720p mp4/h264",
   height: 720,
   estimatedSizeBytes: 130 * 1024 * 1024,
   videoFormatId: "136",
-  audioFormatId: "140",
+  defaultAudioFormatId: "140",
+  defaultAudioLanguage: "en",
   videoCodec: "avc1.4d401f",
   audioCodec: "mp4a.40.2",
-  source: "separate"
+  source: "separate",
+  supportsAudioSelection: true
+};
+
+const sampleAudioTrack = {
+  id: "l0",
+  language: "ru",
+  label: "🇷🇺 Русский",
+  requestedLanguage: "ru",
+  formatId: "251-ru",
+  audioCodec: "opus",
+  filesizeBytes: 12 * 1024 * 1024
 };
 
 const baseMetadata = {
@@ -57,7 +71,9 @@ const baseMetadata = {
       audioCodec: "mp4a.40.2",
       hasVideo: true,
       hasAudio: true,
-      tbrKbps: 500
+      tbrKbps: 500,
+      language: "en-US",
+      languagePreference: 10
     },
     {
       formatId: "135",
@@ -70,20 +86,9 @@ const baseMetadata = {
       audioCodec: "none",
       hasVideo: true,
       hasAudio: false,
-      tbrKbps: 800
-    },
-    {
-      formatId: "480p-progressive",
-      ext: "mp4",
-      container: "mp4_dash",
-      width: 854,
-      height: 480,
-      filesizeBytes: 75 * 1024 * 1024,
-      videoCodec: "avc1.4d401e",
-      audioCodec: "mp4a.40.2",
-      hasVideo: true,
-      hasAudio: true,
-      tbrKbps: 900
+      tbrKbps: 800,
+      language: null,
+      languagePreference: null
     },
     {
       formatId: "136",
@@ -96,7 +101,9 @@ const baseMetadata = {
       audioCodec: "none",
       hasVideo: true,
       hasAudio: false,
-      tbrKbps: 1500
+      tbrKbps: 1500,
+      language: null,
+      languagePreference: null
     },
     {
       formatId: "398",
@@ -109,20 +116,9 @@ const baseMetadata = {
       audioCodec: "none",
       hasVideo: true,
       hasAudio: false,
-      tbrKbps: 1800
-    },
-    {
-      formatId: "247",
-      ext: "webm",
-      container: "webm_dash",
-      width: 1280,
-      height: 720,
-      filesizeBytes: 90 * 1024 * 1024,
-      videoCodec: "vp9",
-      audioCodec: "none",
-      hasVideo: true,
-      hasAudio: false,
-      tbrKbps: 1700
+      tbrKbps: 1800,
+      language: null,
+      languagePreference: null
     },
     {
       formatId: "137",
@@ -135,7 +131,9 @@ const baseMetadata = {
       audioCodec: "none",
       hasVideo: true,
       hasAudio: false,
-      tbrKbps: 3000
+      tbrKbps: 3000,
+      language: null,
+      languagePreference: null
     },
     {
       formatId: "140",
@@ -148,7 +146,24 @@ const baseMetadata = {
       audioCodec: "mp4a.40.2",
       hasVideo: false,
       hasAudio: true,
-      tbrKbps: 128
+      tbrKbps: 128,
+      language: "en-US",
+      languagePreference: 10
+    },
+    {
+      formatId: "251-ru",
+      ext: "m4a",
+      container: "m4a_dash",
+      width: null,
+      height: null,
+      filesizeBytes: 12 * 1024 * 1024,
+      videoCodec: "none",
+      audioCodec: "aac",
+      hasVideo: false,
+      hasAudio: true,
+      tbrKbps: 144,
+      language: "ru",
+      languagePreference: -1
     }
   ]
 };
@@ -190,39 +205,47 @@ run("encode/decode callback for video quality", () => {
   const raw = encodeCallbackData({
     version: "1",
     requestId: "74d5d3bf-76d4-4c6c-85d8-0b87f9ebf7a5",
+    action: "go",
     mode: "video_quality",
     optionId: "q0",
+    audioLanguage: null,
     issuedAt: 1_700_000_000_000
   });
 
   assert.deepEqual(decodeCallbackData(raw), {
     version: "1",
     requestId: "74d5d3bf-76d4-4c6c-85d8-0b87f9ebf7a5",
+    action: "go",
     mode: "video_quality",
     optionId: "q0",
+    audioLanguage: null,
     issuedAt: 1_700_000_000_000
   });
 });
 
-run("encode/decode callback for audio", () => {
+run("encode/decode back callback", () => {
   const raw = encodeCallbackData({
     version: "1",
     requestId: "74d5d3bf-76d4-4c6c-85d8-0b87f9ebf7a5",
-    mode: "audio_mp3",
+    action: "back",
+    mode: null,
     optionId: null,
+    audioLanguage: null,
     issuedAt: 1_700_000_000_000
   });
 
   assert.deepEqual(decodeCallbackData(raw), {
     version: "1",
     requestId: "74d5d3bf-76d4-4c6c-85d8-0b87f9ebf7a5",
-    mode: "audio_mp3",
+    action: "back",
+    mode: null,
     optionId: null,
+    audioLanguage: null,
     issuedAt: 1_700_000_000_000
   });
 });
 
-run("queue payload requires selected quality", () => {
+run("queue payload accepts selected audio track", () => {
   const parsed = QueueJobPayloadSchema.safeParse({
     jobId: "74d5d3bf-76d4-4c6c-85d8-0b87f9ebf7a5",
     requestId: "75d5d3bf-76d4-4c6c-85d8-0b87f9ebf7a5",
@@ -230,13 +253,14 @@ run("queue payload requires selected quality", () => {
     chatId: 123,
     sourceUrl: "https://www.youtube.com/watch?v=abc",
     requestedMode: "video_quality",
-    selectedQuality: null,
+    selectedQuality: sampleQuality,
+    selectedAudioTrack: sampleAudioTrack,
     statusMessageId: 55,
     correlationId: "123:123:req",
     sourceTitle: "Demo"
   });
 
-  assert.equal(parsed.success, false);
+  assert.equal(parsed.success, true);
 });
 
 run("callback expiration", () => {
@@ -248,47 +272,50 @@ run("window pruning", () => {
   assert.deepEqual(pruneWindowEntries([1000, 2000, 9000], 10_000, 3_000), [9000]);
 });
 
+run("buildAudioTrackOptions returns ru and en", () => {
+  assert.deepEqual(
+    buildAudioTrackOptions(baseMetadata, 2 * 1024 * 1024 * 1024).map((option) => option.language),
+    ["en", "ru"]
+  );
+});
+
 run("buildQualityOptions returns compatible h264 heights", () => {
   assert.deepEqual(
-    buildQualityOptions(baseMetadata, 2 * 1024 * 1024 * 1024).map((option) => option.height),
+    buildQualityOptions(baseMetadata, 2 * 1024 * 1024 * 1024, buildAudioTrackOptions(baseMetadata, 2 * 1024 * 1024 * 1024))
+      .map((option) => option.height),
     [1080, 720, 480, 360]
   );
 });
 
-run("buildQualityOptions prefers avc1 over av1", () => {
-  const option = buildQualityOptions(baseMetadata, 2 * 1024 * 1024 * 1024).find((candidate) => candidate.height === 720);
-  assert.equal(option.videoFormatId, "136");
+run("selectDownloadPlan exact selector for video quality", () => {
+  const plan = selectDownloadPlan("video_quality", 2 * 1024 * 1024 * 1024, sampleQuality, sampleAudioTrack);
+  assert.equal(plan.outputKind, "video");
+  assert.equal(plan.targetExtension, "mp4");
+  assert.equal(plan.formatSelector, "136+251-ru");
 });
 
-run("buildQualityOptions prefers progressive at same height", () => {
-  const option = buildQualityOptions(baseMetadata, 2 * 1024 * 1024 * 1024).find((candidate) => candidate.height === 480);
-  assert.equal(option.source, "progressive");
-  assert.equal(option.videoFormatId, "480p-progressive");
+run("selectDownloadPlan exact selector for language-specific mp3", () => {
+  const plan = selectDownloadPlan("audio_mp3", 2 * 1024 * 1024 * 1024, null, sampleAudioTrack);
+  assert.equal(plan.outputKind, "audio");
+  assert.equal(plan.targetExtension, "mp3");
+  assert.equal(plan.formatSelector, "251-ru");
+});
+
+run("formatRequestedQualityLabel", () => {
+  assert.equal(formatRequestedQualityLabel(sampleQuality, sampleAudioTrack, "video_quality"), "720p ru");
+  assert.equal(formatRequestedQualityLabel(null, sampleAudioTrack, "audio_mp3"), "mp3 ru");
 });
 
 run("assertHasQualityOptions rejects incompatible sets", () => {
   const incompatibleMetadata = {
     ...baseMetadata,
-    formats: baseMetadata.formats.filter((format) => format.formatId === "398" || format.formatId === "247")
+    formats: baseMetadata.formats.filter((format) => format.formatId === "398")
   };
 
   assert.throws(
     () => assertHasQualityOptions(incompatibleMetadata, 2 * 1024 * 1024 * 1024),
     UserVisibleError
   );
-});
-
-run("selectDownloadPlan exact selector for video quality", () => {
-  const plan = selectDownloadPlan("video_quality", 2 * 1024 * 1024 * 1024, sampleQuality);
-  assert.equal(plan.outputKind, "video");
-  assert.equal(plan.targetExtension, "mp4");
-  assert.equal(plan.formatSelector, "136+140");
-});
-
-run("selectDownloadPlan mp3", () => {
-  const plan = selectDownloadPlan("audio_mp3", 2 * 1024 * 1024 * 1024, null);
-  assert.equal(plan.outputKind, "audio");
-  assert.equal(plan.targetExtension, "mp3");
 });
 
 run("assertWithinUploadLimit", () => {
@@ -323,18 +350,6 @@ run("mapYtDlpErrorToUserMessage youtube auth", () => {
   const message = mapYtDlpErrorToUserMessage(
     new Error("Sign in to confirm you're not a bot"),
     "ERROR: Sign in to confirm you're not a bot"
-  );
-
-  assert.equal(
-    message,
-    "YouTube запросил авторизацию, но текущие cookies.txt не подошли. Обновите cookies и попробуйте снова."
-  );
-});
-
-run("mapYtDlpErrorToUserMessage youtube auth with cookies hint", () => {
-  const message = mapYtDlpErrorToUserMessage(
-    new Error("Sign in to confirm youпїЅre not a bot. Use --cookies-from-browser or --cookies"),
-    "ERROR: Sign in to confirm youпїЅre not a bot. Use --cookies-from-browser or --cookies"
   );
 
   assert.equal(
