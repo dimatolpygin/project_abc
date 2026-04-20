@@ -13,6 +13,7 @@ export interface DownloadPlan {
   formatSelector: string;
   outputKind: "video" | "audio";
   targetExtension: "mp4" | "mp3";
+  videoProcessing?: "direct" | "transcode";
 }
 
 interface RankedQualityOption extends Omit<QualityOption, "id"> {
@@ -56,6 +57,10 @@ function hasAudio(format: VideoFormat): boolean {
   return Boolean(format.audioCodec) && format.audioCodec !== "none";
 }
 
+function hasKnownHeight(format: VideoFormat): format is VideoFormat & { height: number } {
+  return typeof format.height === "number" && format.height > 0;
+}
+
 function isCompatibleVideoFormat(format: VideoFormat): boolean {
   return hasVideo(format) && startsWithAny(format.videoCodec, COMPATIBLE_VIDEO_CODEC_PREFIXES) && isMp4CompatibleContainer(format);
 }
@@ -74,6 +79,18 @@ function isCompatibleVideoOnlyFormat(format: VideoFormat): boolean {
 
 function isCompatibleAudioOnlyFormat(format: VideoFormat): boolean {
   return isCompatibleAudioFormat(format) && !hasVideo(format);
+}
+
+function isDownloadableProgressiveFormat(format: VideoFormat): boolean {
+  return hasKnownHeight(format) && hasVideo(format) && hasAudio(format);
+}
+
+function isDownloadableVideoOnlyFormat(format: VideoFormat): boolean {
+  return hasKnownHeight(format) && hasVideo(format) && !hasAudio(format);
+}
+
+function isDownloadableAudioOnlyFormat(format: VideoFormat): boolean {
+  return hasAudio(format) && !hasVideo(format);
 }
 
 function scoreFormat(format: VideoFormat): number {
@@ -155,6 +172,30 @@ function pickBestCompatibleAudio(formats: VideoFormat[]): VideoFormat | null {
   return compatibleAudioFormats[0] ?? null;
 }
 
+function pickBestDownloadAudio(formats: VideoFormat[]): VideoFormat | null {
+  const audioFormats = formats
+    .filter(isDownloadableAudioOnlyFormat)
+    .sort(compareAudioFormats);
+
+  return audioFormats[0] ?? null;
+}
+
+function getQualityRank(source: QualityOption["source"], supportsLanguageSelection: boolean, usesSeparateAudio: boolean): number {
+  if (source === "progressive") {
+    return 4;
+  }
+
+  if (source === "separate") {
+    return supportsLanguageSelection ? 5 : 3;
+  }
+
+  return usesSeparateAudio ? 2 : 1;
+}
+
+function toVideoCodec(format: VideoFormat): string {
+  return format.videoCodec ?? "unknown";
+}
+
 export function buildAudioTrackOptions(metadata: VideoMetadata, maxUploadBytes: number): AudioTrackOption[] {
   const byLanguage = new Map<AudioLanguage, VideoFormat>();
 
@@ -194,7 +235,9 @@ export function buildQualityOptions(
 ): QualityOption[] {
   const grouped = new Map<number, RankedQualityOption>();
   const bestCompatibleAudio = pickBestCompatibleAudio(metadata.formats);
+  const bestDownloadAudio = pickBestDownloadAudio(metadata.formats);
   const supportsLanguageSelection = audioTrackOptions.length > 0;
+  const allowTranscodeFallback = metadata.platform !== "youtube";
 
   for (const format of metadata.formats) {
     const height = format.height ?? null;
@@ -217,12 +260,12 @@ export function buildQualityOptions(
           videoFormatId: format.formatId,
           defaultAudioFormatId: null,
           defaultAudioLanguage: null,
-          videoCodec: format.videoCodec ?? "avc1",
+          videoCodec: toVideoCodec(format),
           audioCodec: format.audioCodec ?? null,
           source: "progressive",
           supportsAudioSelection: false
         },
-        supportsLanguageSelection ? 1 : 3,
+        getQualityRank("progressive", supportsLanguageSelection, false),
         scoreFormat(format),
         0
       );
@@ -251,14 +294,84 @@ export function buildQualityOptions(
           videoFormatId: format.formatId,
           defaultAudioFormatId: bestCompatibleAudio.formatId,
           defaultAudioLanguage,
-          videoCodec: format.videoCodec ?? "avc1",
+          videoCodec: toVideoCodec(format),
           audioCodec: bestCompatibleAudio.audioCodec ?? null,
           source: "separate",
           supportsAudioSelection: supportsLanguageSelection
         },
-        supportsLanguageSelection ? 4 : 2,
+        getQualityRank("separate", supportsLanguageSelection, true),
         scoreFormat(format),
         scoreFormat(bestCompatibleAudio)
+      );
+
+      const current = grouped.get(height);
+      if (!current || compareQualityCandidates(current, option) > 0) {
+        grouped.set(height, option);
+      }
+
+      continue;
+    }
+
+    if (!allowTranscodeFallback) {
+      continue;
+    }
+
+    if (isDownloadableVideoOnlyFormat(format) && bestDownloadAudio) {
+      const estimatedSizeBytes = knownCombinedSize(format.filesizeBytes ?? null, bestDownloadAudio.filesizeBytes ?? null);
+      if (!isWithinUploadLimit(estimatedSizeBytes, maxUploadBytes)) {
+        continue;
+      }
+
+      const option = buildRankedOption(
+        {
+          label: `${height}p`,
+          requestedQuality: `${height}p mp4/h264`,
+          height,
+          estimatedSizeBytes,
+          videoFormatId: format.formatId,
+          defaultAudioFormatId: bestDownloadAudio.formatId,
+          defaultAudioLanguage: null,
+          videoCodec: toVideoCodec(format),
+          audioCodec: bestDownloadAudio.audioCodec ?? null,
+          source: "transcode",
+          supportsAudioSelection: false
+        },
+        getQualityRank("transcode", supportsLanguageSelection, true),
+        scoreFormat(format),
+        scoreFormat(bestDownloadAudio)
+      );
+
+      const current = grouped.get(height);
+      if (!current || compareQualityCandidates(current, option) > 0) {
+        grouped.set(height, option);
+      }
+
+      continue;
+    }
+
+    if (isDownloadableProgressiveFormat(format)) {
+      const estimatedSizeBytes = format.filesizeBytes ?? null;
+      if (!isWithinUploadLimit(estimatedSizeBytes, maxUploadBytes)) {
+        continue;
+      }
+
+      const option = buildRankedOption(
+        {
+          label: `${height}p`,
+          requestedQuality: `${height}p mp4/h264`,
+          height,
+          estimatedSizeBytes,
+          videoFormatId: format.formatId,
+          defaultAudioFormatId: null,
+          defaultAudioLanguage: null,
+          videoCodec: toVideoCodec(format),
+          audioCodec: format.audioCodec ?? null,
+          source: "transcode",
+          supportsAudioSelection: false
+        },
+        getQualityRank("transcode", supportsLanguageSelection, false),
+        scoreFormat(format),
+        0
       );
 
       const current = grouped.get(height);
@@ -358,7 +471,8 @@ export function selectDownloadPlan(
           ? `${selectedQuality.videoFormatId}+${resolvedAudioFormatId}`
           : selectedQuality.videoFormatId,
         outputKind: "video",
-        targetExtension: "mp4"
+        targetExtension: "mp4",
+        videoProcessing: selectedQuality.source === "transcode" ? "transcode" : "direct"
       };
     }
     case "audio_mp3":

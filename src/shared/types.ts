@@ -138,7 +138,7 @@ export const QualityOptionSchema = z.object({
   defaultAudioLanguage: AudioLanguageSchema.nullable(),
   videoCodec: z.string().min(1),
   audioCodec: z.string().nullable(),
-  source: z.enum(["progressive", "separate"]),
+  source: z.enum(["progressive", "separate", "transcode"]),
   supportsAudioSelection: z.boolean()
 });
 

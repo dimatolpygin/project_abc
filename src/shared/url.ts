@@ -46,6 +46,11 @@ export function normalizeSourceUrl(raw: string): string {
 
 export function looksLikePlaylistUrl(rawUrl: string): boolean {
   const url = new URL(rawUrl);
+  const platform = detectPlatform(rawUrl, null);
+
+  if (platform !== PlatformSchema.enum.youtube) {
+    return false;
+  }
 
   if (url.searchParams.has("list")) {
     return true;
