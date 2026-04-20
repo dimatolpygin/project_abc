@@ -9,6 +9,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "check": "tsc --noEmit -p tsconfig.json",
+    "dev": "concurrently -n bot,worker -c cyan,yellow \"tsx watch src/bot/index.ts\" \"tsx watch src/worker/index.ts\"",
     "dev:bot": "tsx watch src/bot/index.ts",
     "dev:worker": "tsx watch src/worker/index.ts",
     "start:bot": "node dist/bot/index.js",
@@ -27,6 +28,7 @@
   },
   "devDependencies": {
     "@types/node": "^24.7.2",
+    "concurrently": "^9.2.1",
     "tsx": "^4.20.6",
     "typescript": "^5.9.3"
   }

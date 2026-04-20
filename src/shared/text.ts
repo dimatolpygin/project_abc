@@ -54,7 +54,7 @@ export function buildDeliveredCaption(input: {
     lines.push(`🎬 ${input.qualityLabel}${languageBadge(input.audioTrack)}`);
   }
 
-  lines.push("💙 @SaveFromVkBot");
+  lines.push("Автор: https://kwork.ru/user/anastasia_n8n_dev");
   return lines.join("\n");
 }
 

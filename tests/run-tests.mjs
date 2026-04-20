@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
+  buildPlatformDownloadArgs,
   buildYoutubeCookiesDiagnostic,
   mapYtDlpErrorToUserMessage,
   resolveConfiguredPath
@@ -16,6 +17,7 @@ import {
   selectDownloadPlan
 } from "../dist/shared/format-selector.js";
 import { isCallbackExpired, pruneWindowEntries } from "../dist/shared/state-cache.js";
+import { buildDeliveredCaption } from "../dist/shared/text.js";
 import { decodeCallbackData, encodeCallbackData, QueueJobPayloadSchema } from "../dist/shared/types.js";
 import { detectPlatform, extractFirstUrl, looksLikePlaylistUrl, normalizeSourceUrl } from "../dist/shared/url.js";
 
@@ -274,6 +276,51 @@ const genericTranscodeMetadata = {
   ]
 };
 
+const genericMissingAudioCodecMetadata = {
+  sourceUrl: "https://example.com/video/no-acodec",
+  originalUrl: "https://example.com/video/no-acodec",
+  title: "Generic missing acodec",
+  durationSeconds: 10,
+  thumbnailUrl: null,
+  platform: "generic",
+  extractorKey: "Generic",
+  uploader: "Uploader",
+  isLive: false,
+  availability: "public",
+  formats: [
+    {
+      formatId: "v1",
+      ext: "mp4",
+      container: "mp4_dash",
+      width: 576,
+      height: 1024,
+      filesizeBytes: 20 * 1024 * 1024,
+      videoCodec: "avc1.64081F",
+      audioCodec: "none",
+      hasVideo: true,
+      hasAudio: false,
+      tbrKbps: 1900,
+      language: null,
+      languagePreference: null
+    },
+    {
+      formatId: "a1",
+      ext: "mp4",
+      container: "mp4_dash",
+      width: null,
+      height: null,
+      filesizeBytes: 2 * 1024 * 1024,
+      videoCodec: "none",
+      audioCodec: null,
+      hasVideo: false,
+      hasAudio: true,
+      tbrKbps: 120,
+      language: "eng",
+      languagePreference: null
+    }
+  ]
+};
+
 run("extractFirstUrl", () => {
   assert.equal(extractFirstUrl("скачай https://youtu.be/abc123 пожалуйста"), "https://youtu.be/abc123");
 });
@@ -405,6 +452,12 @@ run("buildQualityOptions falls back to transcode for generic formats", () => {
   assert.deepEqual(qualityOptions.map((option) => option.source), ["transcode", "transcode", "transcode"]);
 });
 
+run("buildQualityOptions handles audio-only formats without acodec", () => {
+  const qualityOptions = buildQualityOptions(genericMissingAudioCodecMetadata, 2 * 1024 * 1024 * 1024);
+  assert.deepEqual(qualityOptions.map((option) => option.height), [1024]);
+  assert.deepEqual(qualityOptions.map((option) => option.source), ["transcode"]);
+});
+
 run("selectDownloadPlan exact selector for video quality", () => {
   const plan = selectDownloadPlan("video_quality", 2 * 1024 * 1024 * 1024, sampleQuality, sampleAudioTrack);
   assert.equal(plan.outputKind, "video");
@@ -433,6 +486,18 @@ run("formatRequestedQualityLabel", () => {
   assert.equal(formatRequestedQualityLabel(null, sampleAudioTrack, "audio_mp3"), "mp3 ru");
 });
 
+run("buildDeliveredCaption includes author link", () => {
+  const caption = buildDeliveredCaption({
+    title: "Demo",
+    sourceUrl: "https://example.com/video",
+    qualityLabel: "720p",
+    audioTrack: null,
+    requestedMode: "video_quality"
+  });
+
+  assert.match(caption, /Автор: https:\/\/kwork\.ru\/user\/anastasia_n8n_dev/u);
+});
+
 run("assertHasQualityOptions rejects incompatible youtube sets", () => {
   const incompatibleMetadata = {
     ...baseMetadata,
@@ -455,6 +520,11 @@ run("assertWithinUploadLimit", () => {
 
 run("resolveConfiguredPath resolves relative paths", () => {
   assert.equal(resolveConfiguredPath("./cookies.txt"), path.resolve(process.cwd(), "cookies.txt"));
+});
+
+run("buildPlatformDownloadArgs enables ffmpeg downloader for rutube", () => {
+  assert.deepEqual(buildPlatformDownloadArgs("rutube"), ["--downloader", "ffmpeg", "--hls-use-mpegts"]);
+  assert.deepEqual(buildPlatformDownloadArgs("youtube"), []);
 });
 
 await runAsync("buildYoutubeCookiesDiagnostic ignores complete cookie export", async () => {

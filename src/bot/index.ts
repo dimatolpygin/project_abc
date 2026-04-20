@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { Bot, InlineKeyboard, type Context } from "grammy";
+import { Bot, InlineKeyboard, InputFile, type Context } from "grammy";
 import { loadConfig } from "../shared/config.js";
 import { fetchMetadata } from "../shared/downloader.js";
 import { toUserMessage } from "../shared/errors.js";
@@ -53,6 +53,53 @@ const bot = new Bot(env.BOT_TOKEN, {
 });
 
 type BotContext = Context;
+
+function buildThumbnailFileName(url: string, contentType: string | null): string {
+  const extensionFromType = contentType?.split(";")[0]?.trim().split("/")[1];
+  if (extensionFromType) {
+    return `thumbnail.${extensionFromType}`;
+  }
+
+  try {
+    const pathname = new URL(url).pathname;
+    const extension = pathname.split(".").pop();
+    if (extension) {
+      return `thumbnail.${extension}`;
+    }
+  } catch {
+    // ignore URL parse failures and fall back to jpg
+  }
+
+  return "thumbnail.jpg";
+}
+
+async function sendThumbnailAsUpload(
+  ctx: BotContext,
+  thumbnailUrl: string,
+  caption: string,
+  replyMarkup: InlineKeyboard
+): Promise<boolean> {
+  const response = await fetch(thumbnailUrl);
+  if (!response.ok) {
+    return false;
+  }
+
+  const buffer = Buffer.from(await response.arrayBuffer());
+  if (buffer.length === 0) {
+    return false;
+  }
+
+  const contentType = response.headers.get("content-type");
+  await ctx.replyWithPhoto(
+    new InputFile(buffer, buildThumbnailFileName(thumbnailUrl, contentType)),
+    {
+      caption,
+      reply_markup: replyMarkup
+    }
+  );
+
+  return true;
+}
 
 function buildMainKeyboard(requestId: string, qualityOptions: QualityOption[]): InlineKeyboard {
   const now = Date.now();
@@ -191,12 +238,26 @@ async function sendOrUpdateRequestCard(
   const replyMarkup = buildMainKeyboard(request.requestId, request.qualityOptions);
 
   if (request.thumbnailUrl) {
-    await ctx.replyWithPhoto(request.thumbnailUrl, {
-      caption,
-      reply_markup: replyMarkup
-    });
-    await ctx.api.deleteMessage(chatId, checkingMessageId).catch(() => undefined);
-    return;
+    try {
+      await ctx.replyWithPhoto(request.thumbnailUrl, {
+        caption,
+        reply_markup: replyMarkup
+      });
+      await ctx.api.deleteMessage(chatId, checkingMessageId).catch(() => undefined);
+      return;
+    } catch (error) {
+      logger.warn({ error, thumbnailUrl: request.thumbnailUrl }, "Unable to send request thumbnail by URL, trying upload fallback");
+
+      try {
+        const sent = await sendThumbnailAsUpload(ctx, request.thumbnailUrl, caption, replyMarkup);
+        if (sent) {
+          await ctx.api.deleteMessage(chatId, checkingMessageId).catch(() => undefined);
+          return;
+        }
+      } catch (uploadError) {
+        logger.warn({ error: uploadError, thumbnailUrl: request.thumbnailUrl }, "Unable to upload request thumbnail, falling back to text card");
+      }
+    }
   }
 
   await ctx.api.editMessageText(chatId, checkingMessageId, caption, {
