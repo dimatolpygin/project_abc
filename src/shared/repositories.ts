@@ -8,6 +8,7 @@ export interface BotUserUpsertInput {
 }
 
 export interface CreateDownloadJobInput {
+  id: string;
   telegramUserId: number;
   chatId: number | string;
   sourceUrl: string;
@@ -26,6 +27,12 @@ export interface UpdateDownloadJobInput {
   errorText?: string | null;
   localFilePath?: string | null;
   fileSizeBytes?: number | null;
+  attemptCount?: number;
+  workerId?: string | null;
+  queuedAt?: string;
+  startedAt?: string | null;
+  finishedAt?: string | null;
+  errorCode?: string | null;
 }
 
 export interface MediaCacheEntry {
@@ -57,6 +64,7 @@ export class AppRepository {
     const { data, error } = await this.supabase
       .from("download_jobs")
       .insert({
+        id: input.id,
         telegram_user_id: input.telegramUserId,
         chat_id: String(input.chatId),
         source_url: input.sourceUrl,
@@ -76,6 +84,20 @@ export class AppRepository {
     }
 
     return data;
+  }
+
+  async countRecentDownloadJobsForUser(telegramUserId: number, sinceIso: string): Promise<number> {
+    const { count, error } = await this.supabase
+      .from("download_jobs")
+      .select("*", { count: "exact", head: true })
+      .eq("telegram_user_id", telegramUserId)
+      .gte("created_at", sinceIso);
+
+    if (error) {
+      throw error;
+    }
+
+    return count ?? 0;
   }
 
   async findCachedKeysForUrl(sourceUrl: string): Promise<Set<string>> {
@@ -144,11 +166,35 @@ export class AppRepository {
     if (patch.errorText !== undefined) payload.error_text = patch.errorText;
     if (patch.localFilePath !== undefined) payload.local_file_path = patch.localFilePath;
     if (patch.fileSizeBytes !== undefined) payload.file_size_bytes = patch.fileSizeBytes;
+    if (patch.attemptCount !== undefined) payload.attempt_count = patch.attemptCount;
+    if (patch.workerId !== undefined) payload.worker_id = patch.workerId;
+    if (patch.queuedAt !== undefined) payload.queued_at = patch.queuedAt;
+    if (patch.startedAt !== undefined) payload.started_at = patch.startedAt;
+    if (patch.finishedAt !== undefined) payload.finished_at = patch.finishedAt;
+    if (patch.errorCode !== undefined) payload.error_code = patch.errorCode;
+
+    if (Object.keys(payload).length === 0) {
+      return;
+    }
 
     const { error } = await this.supabase.from("download_jobs").update(payload).eq("id", jobId);
 
     if (error) {
       throw error;
     }
+  }
+
+  async getDownloadJobStatus(jobId: string): Promise<JobStatus | null> {
+    const { data, error } = await this.supabase
+      .from("download_jobs")
+      .select("status")
+      .eq("id", jobId)
+      .maybeSingle();
+
+    if (error) {
+      throw error;
+    }
+
+    return (data?.status as JobStatus | undefined) ?? null;
   }
 }

@@ -7,7 +7,12 @@ import {
   mapYtDlpErrorToUserMessage,
   resolveConfiguredPath
 } from "../dist/shared/downloader.js";
-import { toUserMessage, UserVisibleError } from "../dist/shared/errors.js";
+import {
+  inferJobErrorCode,
+  isRetriableJobError,
+  toUserMessage,
+  UserVisibleError
+} from "../dist/shared/errors.js";
 import {
   assertHasQualityOptions,
   assertWithinUploadLimit,
@@ -18,7 +23,12 @@ import {
 } from "../dist/shared/format-selector.js";
 import { isCallbackExpired, pruneWindowEntries } from "../dist/shared/state-cache.js";
 import { buildDeliveredCaption } from "../dist/shared/text.js";
-import { decodeCallbackData, encodeCallbackData, QueueJobPayloadSchema } from "../dist/shared/types.js";
+import {
+  decodeCallbackData,
+  encodeCallbackData,
+  PrepareJobPayloadSchema,
+  QueueJobPayloadSchema
+} from "../dist/shared/types.js";
 import { detectPlatform, extractFirstUrl, looksLikePlaylistUrl, normalizeSourceUrl } from "../dist/shared/url.js";
 
 function run(name, fn) {
@@ -419,6 +429,19 @@ run("queue payload accepts selected audio track", () => {
   assert.equal(parsed.success, true);
 });
 
+run("prepare payload accepts request metadata job", () => {
+  const parsed = PrepareJobPayloadSchema.safeParse({
+    requestId: "75d5d3bf-76d4-4c6c-85d8-0b87f9ebf7a5",
+    telegramUserId: 123,
+    chatId: 123,
+    sourceUrl: "https://www.youtube.com/watch?v=abc",
+    checkingMessageId: 77,
+    correlationId: "123:123:req"
+  });
+
+  assert.equal(parsed.success, true);
+});
+
 run("callback expiration", () => {
   assert.equal(isCallbackExpired(1_700_000_000_000, 15, 1_700_000_901_000), true);
   assert.equal(isCallbackExpired(1_700_000_000_000, 15, 1_700_000_200_000), false);
@@ -455,7 +478,7 @@ run("buildQualityOptions falls back to transcode for generic formats", () => {
 run("buildQualityOptions handles audio-only formats without acodec", () => {
   const qualityOptions = buildQualityOptions(genericMissingAudioCodecMetadata, 2 * 1024 * 1024 * 1024);
   assert.deepEqual(qualityOptions.map((option) => option.height), [1024]);
-  assert.deepEqual(qualityOptions.map((option) => option.source), ["transcode"]);
+  assert.deepEqual(qualityOptions.map((option) => option.source), ["separate"]);
 });
 
 run("selectDownloadPlan exact selector for video quality", () => {

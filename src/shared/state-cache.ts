@@ -5,10 +5,33 @@ import { DownloadRequestCacheSchema, type DownloadRequestCache } from "./types.j
 const REQUEST_PREFIX = "video-save:request";
 const CLAIM_PREFIX = "video-save:claim";
 const RATE_WINDOW_PREFIX = "video-save:window";
-const ACTIVE_PREFIX = "video-save:active";
+const ACTIVE_JOB_PREFIX = "video-save:active-job";
+
+const RENEW_ACTIVE_JOB_LEASE_SCRIPT = `
+  local current = redis.call("GET", KEYS[1])
+  if current == ARGV[1] then
+    redis.call("SET", KEYS[1], ARGV[1], "EX", ARGV[2])
+    return 1
+  end
+
+  return 0
+`;
+
+const RELEASE_ACTIVE_JOB_LEASE_SCRIPT = `
+  local current = redis.call("GET", KEYS[1])
+  if current == ARGV[1] then
+    return redis.call("DEL", KEYS[1])
+  end
+
+  return 0
+`;
 
 export function buildCorrelationId(chatId: number | string, telegramUserId: number, requestId: string): string {
   return `${chatId}:${telegramUserId}:${requestId}`;
+}
+
+function buildActiveJobLeaseKey(telegramUserId: number): string {
+  return `${ACTIVE_JOB_PREFIX}:${telegramUserId}`;
 }
 
 export async function cacheDownloadRequest(redis: Redis, request: DownloadRequestCache, ttlSeconds: number): Promise<void> {
@@ -72,32 +95,60 @@ export async function registerRequestInWindow(
   return { ok: true };
 }
 
-export async function acquireActiveSlot(
+export async function acquireActiveJobLease(
   redis: Redis,
   telegramUserId: number,
-  maxActiveJobs: number,
-  ttlHours: number
+  jobId: string,
+  ttlSeconds: number
 ): Promise<boolean> {
-  const key = `${ACTIVE_PREFIX}:${telegramUserId}`;
-  const current = await redis.incr(key);
-
-  if (current === 1) {
-    await redis.expire(key, ttlHours * 3600);
-  }
-
-  if (current > maxActiveJobs) {
-    await redis.decr(key);
-    return false;
-  }
-
-  return true;
+  const result = await redis.set(buildActiveJobLeaseKey(telegramUserId), jobId, "EX", ttlSeconds, "NX");
+  return result === "OK";
 }
 
-export async function releaseActiveSlot(redis: Redis, telegramUserId: number): Promise<void> {
-  const key = `${ACTIVE_PREFIX}:${telegramUserId}`;
-  const current = await redis.decr(key);
+export async function renewActiveJobLease(
+  redis: Redis,
+  telegramUserId: number,
+  jobId: string,
+  ttlSeconds: number
+): Promise<boolean> {
+  const result = await redis.eval(
+    RENEW_ACTIVE_JOB_LEASE_SCRIPT,
+    1,
+    buildActiveJobLeaseKey(telegramUserId),
+    jobId,
+    String(ttlSeconds)
+  );
+  return Number(result) === 1;
+}
 
-  if (current <= 0) {
-    await redis.del(key);
+export async function releaseActiveJobLease(redis: Redis, telegramUserId: number, jobId: string): Promise<void> {
+  await redis.eval(
+    RELEASE_ACTIVE_JOB_LEASE_SCRIPT,
+    1,
+    buildActiveJobLeaseKey(telegramUserId),
+    jobId
+  );
+}
+
+export function parseTelegramUserIdFromLeaseKey(key: string): number | null {
+  if (!key.startsWith(`${ACTIVE_JOB_PREFIX}:`)) {
+    return null;
   }
+
+  const rawUserId = key.slice(`${ACTIVE_JOB_PREFIX}:`.length);
+  const telegramUserId = Number(rawUserId);
+  return Number.isSafeInteger(telegramUserId) && telegramUserId > 0 ? telegramUserId : null;
+}
+
+export async function listActiveJobLeaseKeys(redis: Redis): Promise<string[]> {
+  const keys: string[] = [];
+  let cursor = "0";
+
+  do {
+    const [nextCursor, batch] = await redis.scan(cursor, "MATCH", `${ACTIVE_JOB_PREFIX}:*`, "COUNT", 100);
+    cursor = nextCursor;
+    keys.push(...batch);
+  } while (cursor !== "0");
+
+  return keys;
 }

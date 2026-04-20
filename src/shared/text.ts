@@ -58,7 +58,7 @@ export function buildDeliveredCaption(input: {
     lines.push(`🎬 ${input.qualityLabel}${languageBadge(input.audioTrack)}`);
   }
 
-  lines.push(`\n<b>Автор_бота:</b> <a href="https://kwork.ru/user/anastasia_n8n_dev">anastasia_n8n_dev</a>`);
+  lines.push("\nАвтор: https://kwork.ru/user/anastasia_n8n_dev");
   return lines.join("\n");
 }
 
@@ -67,5 +67,5 @@ export function truncateCaption(text: string, maxLength = 900): string {
     return text;
   }
 
-  return `${text.slice(0, maxLength - 1)}…`;
+  return `${text.slice(0, maxLength - 3)}...`;
 }
