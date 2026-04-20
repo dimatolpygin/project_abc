@@ -1,11 +1,19 @@
 import { UserVisibleError } from "./errors.js";
-import type { QualityOption, RequestedMode, VideoFormat, VideoMetadata } from "./types.js";
+import type {
+  AudioLanguage,
+  AudioTrackOption,
+  QualityOption,
+  RequestedMode,
+  VideoFormat,
+  VideoMetadata
+} from "./types.js";
 
 export interface DownloadPlan {
   mode: RequestedMode;
   formatSelector: string;
   outputKind: "video" | "audio";
   targetExtension: "mp4" | "mp3";
+  videoProcessing?: "direct" | "transcode";
 }
 
 interface RankedQualityOption extends Omit<QualityOption, "id"> {
@@ -49,12 +57,22 @@ function hasAudio(format: VideoFormat): boolean {
   return Boolean(format.audioCodec) && format.audioCodec !== "none";
 }
 
+function hasKnownHeight(format: VideoFormat): format is VideoFormat & { height: number } {
+  return typeof format.height === "number" && format.height > 0;
+}
+
 function isCompatibleVideoFormat(format: VideoFormat): boolean {
-  return hasVideo(format) && startsWithAny(format.videoCodec, COMPATIBLE_VIDEO_CODEC_PREFIXES) && isMp4CompatibleContainer(format);
+  if (!hasVideo(format) || !isMp4CompatibleContainer(format)) return false;
+  const codec = format.videoCodec;
+  if (!codec) return true; // неизвестный кодек в MP4-контейнере — допускаем
+  return startsWithAny(codec, COMPATIBLE_VIDEO_CODEC_PREFIXES);
 }
 
 function isCompatibleAudioFormat(format: VideoFormat): boolean {
-  return hasAudio(format) && startsWithAny(format.audioCodec, COMPATIBLE_AUDIO_CODEC_PREFIXES) && isMp4CompatibleContainer(format);
+  if (!hasAudio(format) || !isMp4CompatibleContainer(format)) return false;
+  const codec = format.audioCodec;
+  if (!codec) return true; // неизвестный кодек в MP4-контейнере — допускаем
+  return startsWithAny(codec, COMPATIBLE_AUDIO_CODEC_PREFIXES);
 }
 
 function isCompatibleProgressiveFormat(format: VideoFormat): boolean {
@@ -69,23 +87,21 @@ function isCompatibleAudioOnlyFormat(format: VideoFormat): boolean {
   return isCompatibleAudioFormat(format) && !hasVideo(format);
 }
 
-function formatEstimatedSize(sizeBytes: number): string {
-  const megabytes = sizeBytes / (1024 * 1024);
-
-  if (megabytes >= 1024) {
-    const gigabytes = megabytes / 1024;
-    return `${gigabytes.toFixed(gigabytes >= 10 ? 0 : 1)} GB`;
-  }
-
-  return `${Math.max(1, Math.round(megabytes))} MB`;
+function isDownloadableProgressiveFormat(format: VideoFormat): boolean {
+  return hasKnownHeight(format) && hasVideo(format) && hasAudio(format);
 }
 
-function buildOptionLabel(height: number, estimatedSizeBytes: number | null): string {
-  if (!estimatedSizeBytes) {
-    return `${height}p`;
-  }
+function isDownloadableVideoOnlyFormat(format: VideoFormat): boolean {
+  return hasKnownHeight(format) && hasVideo(format) && !hasAudio(format);
+}
 
-  return `${height}p (~${formatEstimatedSize(estimatedSizeBytes)})`;
+function isDownloadableAudioOnlyFormat(format: VideoFormat): boolean {
+  return hasAudio(format) && !hasVideo(format);
+}
+
+function scoreFormat(format: VideoFormat): number {
+  const languageScore = format.languagePreference ?? 0;
+  return (languageScore * 100_000_000) + ((format.tbrKbps ?? 0) * 10_000) + (format.filesizeBytes ?? 0);
 }
 
 function knownCombinedSize(left: number | null | undefined, right: number | null | undefined): number | null {
@@ -100,20 +116,36 @@ function isWithinUploadLimit(estimatedSizeBytes: number | null, maxUploadBytes: 
   return estimatedSizeBytes === null || estimatedSizeBytes <= maxUploadBytes;
 }
 
-function scoreFormat(format: VideoFormat): number {
-  return (format.tbrKbps ?? 0) * 10_000 + (format.filesizeBytes ?? 0);
+function normalizeAudioLanguage(language: string | null | undefined): AudioLanguage | null {
+  if (!language) {
+    return null;
+  }
+
+  const normalized = language.toLowerCase();
+  if (normalized.startsWith("en")) {
+    return "en";
+  }
+
+  if (normalized.startsWith("ru")) {
+    return "ru";
+  }
+
+  return null;
 }
 
-function rankQualityOption(option: Omit<QualityOption, "id">, videoScore: number, audioScore: number): RankedQualityOption {
-  const rank = option.source === "progressive" ? 2 : 1;
-  return {
-    ...option,
-    rank,
-    score: videoScore + audioScore
-  };
+function buildAudioTrackLabel(language: AudioLanguage): string {
+  if (language === "en") {
+    return "🇬🇧 English";
+  }
+
+  return "🇷🇺 Русский";
 }
 
-function compareRankedOptions(left: RankedQualityOption, right: RankedQualityOption): number {
+function compareAudioFormats(left: VideoFormat, right: VideoFormat): number {
+  return scoreFormat(right) - scoreFormat(left);
+}
+
+function compareQualityCandidates(left: RankedQualityOption, right: RankedQualityOption): number {
   if (left.rank !== right.rank) {
     return right.rank - left.rank;
   }
@@ -125,17 +157,93 @@ function compareRankedOptions(left: RankedQualityOption, right: RankedQualityOpt
   return right.score - left.score;
 }
 
+function buildRankedOption(
+  option: Omit<QualityOption, "id">,
+  rank: number,
+  videoScore: number,
+  audioScore: number
+): RankedQualityOption {
+  return {
+    ...option,
+    rank,
+    score: videoScore + audioScore
+  };
+}
+
 function pickBestCompatibleAudio(formats: VideoFormat[]): VideoFormat | null {
   const compatibleAudioFormats = formats
     .filter(isCompatibleAudioOnlyFormat)
-    .sort((left, right) => scoreFormat(right) - scoreFormat(left));
+    .sort(compareAudioFormats);
 
   return compatibleAudioFormats[0] ?? null;
 }
 
-export function buildQualityOptions(metadata: VideoMetadata, maxUploadBytes: number): QualityOption[] {
+function pickBestDownloadAudio(formats: VideoFormat[]): VideoFormat | null {
+  const audioFormats = formats
+    .filter(isDownloadableAudioOnlyFormat)
+    .sort(compareAudioFormats);
+
+  return audioFormats[0] ?? null;
+}
+
+function getQualityRank(source: QualityOption["source"], supportsLanguageSelection: boolean, usesSeparateAudio: boolean): number {
+  if (source === "progressive") {
+    return 4;
+  }
+
+  if (source === "separate") {
+    return supportsLanguageSelection ? 5 : 3;
+  }
+
+  return usesSeparateAudio ? 2 : 1;
+}
+
+function toVideoCodec(format: VideoFormat): string {
+  return format.videoCodec ?? "unknown";
+}
+
+export function buildAudioTrackOptions(metadata: VideoMetadata, maxUploadBytes: number): AudioTrackOption[] {
+  const byLanguage = new Map<AudioLanguage, VideoFormat>();
+
+  for (const format of metadata.formats.filter(isCompatibleAudioOnlyFormat)) {
+    const language = normalizeAudioLanguage(format.language ?? null);
+    if (!language) {
+      continue;
+    }
+
+    if (!isWithinUploadLimit(format.filesizeBytes ?? null, maxUploadBytes)) {
+      continue;
+    }
+
+    const current = byLanguage.get(language);
+    if (!current || compareAudioFormats(current, format) > 0) {
+      byLanguage.set(language, format);
+    }
+  }
+
+  return [...byLanguage.entries()]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([language, format], index) => ({
+      id: `l${index}`,
+      language,
+      label: buildAudioTrackLabel(language),
+      requestedLanguage: language,
+      formatId: format.formatId,
+      audioCodec: format.audioCodec ?? null,
+      filesizeBytes: format.filesizeBytes ?? null
+    }));
+}
+
+export function buildQualityOptions(
+  metadata: VideoMetadata,
+  maxUploadBytes: number,
+  audioTrackOptions: AudioTrackOption[] = buildAudioTrackOptions(metadata, maxUploadBytes)
+): QualityOption[] {
   const grouped = new Map<number, RankedQualityOption>();
-  const bestAudio = pickBestCompatibleAudio(metadata.formats);
+  const bestCompatibleAudio = pickBestCompatibleAudio(metadata.formats);
+  const bestDownloadAudio = pickBestDownloadAudio(metadata.formats);
+  const supportsLanguageSelection = audioTrackOptions.length > 0;
+  const allowTranscodeFallback = metadata.platform !== "youtube";
 
   for (const format of metadata.formats) {
     const height = format.height ?? null;
@@ -149,77 +257,160 @@ export function buildQualityOptions(metadata: VideoMetadata, maxUploadBytes: num
         continue;
       }
 
-      const option = rankQualityOption(
+      const option = buildRankedOption(
         {
-          label: buildOptionLabel(height, estimatedSizeBytes),
+          label: `${height}p`,
           requestedQuality: `${height}p mp4/h264`,
           height,
           estimatedSizeBytes,
           videoFormatId: format.formatId,
-          audioFormatId: null,
-          videoCodec: format.videoCodec ?? "avc1",
+          defaultAudioFormatId: null,
+          defaultAudioLanguage: null,
+          videoCodec: toVideoCodec(format),
           audioCodec: format.audioCodec ?? null,
-          source: "progressive"
+          source: "progressive",
+          supportsAudioSelection: false
         },
+        getQualityRank("progressive", supportsLanguageSelection, false),
         scoreFormat(format),
         0
       );
 
       const current = grouped.get(height);
-      if (!current || compareRankedOptions(current, option) > 0) {
+      if (!current || compareQualityCandidates(current, option) > 0) {
         grouped.set(height, option);
       }
 
       continue;
     }
 
-    if (isCompatibleVideoOnlyFormat(format) && bestAudio) {
-      const estimatedSizeBytes = knownCombinedSize(format.filesizeBytes ?? null, bestAudio.filesizeBytes ?? null);
+    if (isCompatibleVideoOnlyFormat(format) && bestCompatibleAudio) {
+      const estimatedSizeBytes = knownCombinedSize(format.filesizeBytes ?? null, bestCompatibleAudio.filesizeBytes ?? null);
       if (!isWithinUploadLimit(estimatedSizeBytes, maxUploadBytes)) {
         continue;
       }
 
-      const option = rankQualityOption(
+      const defaultAudioLanguage = normalizeAudioLanguage(bestCompatibleAudio.language ?? null);
+      const option = buildRankedOption(
         {
-          label: buildOptionLabel(height, estimatedSizeBytes),
+          label: `${height}p`,
           requestedQuality: `${height}p mp4/h264`,
           height,
           estimatedSizeBytes,
           videoFormatId: format.formatId,
-          audioFormatId: bestAudio.formatId,
-          videoCodec: format.videoCodec ?? "avc1",
-          audioCodec: bestAudio.audioCodec ?? null,
-          source: "separate"
+          defaultAudioFormatId: bestCompatibleAudio.formatId,
+          defaultAudioLanguage,
+          videoCodec: toVideoCodec(format),
+          audioCodec: bestCompatibleAudio.audioCodec ?? null,
+          source: "separate",
+          supportsAudioSelection: supportsLanguageSelection
         },
+        getQualityRank("separate", supportsLanguageSelection, true),
         scoreFormat(format),
-        scoreFormat(bestAudio)
+        scoreFormat(bestCompatibleAudio)
       );
 
       const current = grouped.get(height);
-      if (!current || compareRankedOptions(current, option) > 0) {
+      if (!current || compareQualityCandidates(current, option) > 0) {
+        grouped.set(height, option);
+      }
+
+      continue;
+    }
+
+    if (!allowTranscodeFallback) {
+      continue;
+    }
+
+    if (isDownloadableVideoOnlyFormat(format) && bestDownloadAudio) {
+      const estimatedSizeBytes = knownCombinedSize(format.filesizeBytes ?? null, bestDownloadAudio.filesizeBytes ?? null);
+      if (!isWithinUploadLimit(estimatedSizeBytes, maxUploadBytes)) {
+        continue;
+      }
+
+      const option = buildRankedOption(
+        {
+          label: `${height}p`,
+          requestedQuality: `${height}p mp4/h264`,
+          height,
+          estimatedSizeBytes,
+          videoFormatId: format.formatId,
+          defaultAudioFormatId: bestDownloadAudio.formatId,
+          defaultAudioLanguage: null,
+          videoCodec: toVideoCodec(format),
+          audioCodec: bestDownloadAudio.audioCodec ?? null,
+          source: "transcode",
+          supportsAudioSelection: false
+        },
+        getQualityRank("transcode", supportsLanguageSelection, true),
+        scoreFormat(format),
+        scoreFormat(bestDownloadAudio)
+      );
+
+      const current = grouped.get(height);
+      if (!current || compareQualityCandidates(current, option) > 0) {
+        grouped.set(height, option);
+      }
+
+      continue;
+    }
+
+    if (isDownloadableProgressiveFormat(format)) {
+      const estimatedSizeBytes = format.filesizeBytes ?? null;
+      if (!isWithinUploadLimit(estimatedSizeBytes, maxUploadBytes)) {
+        continue;
+      }
+
+      const option = buildRankedOption(
+        {
+          label: `${height}p`,
+          requestedQuality: `${height}p mp4/h264`,
+          height,
+          estimatedSizeBytes,
+          videoFormatId: format.formatId,
+          defaultAudioFormatId: null,
+          defaultAudioLanguage: null,
+          videoCodec: toVideoCodec(format),
+          audioCodec: format.audioCodec ?? null,
+          source: "transcode",
+          supportsAudioSelection: false
+        },
+        getQualityRank("transcode", supportsLanguageSelection, false),
+        scoreFormat(format),
+        0
+      );
+
+      const current = grouped.get(height);
+      if (!current || compareQualityCandidates(current, option) > 0) {
         grouped.set(height, option);
       }
     }
   }
 
-  const ordered = [...grouped.values()]
-    .sort((left, right) => right.height - left.height || compareRankedOptions(left, right))
+  return [...grouped.values()]
+    .sort((left, right) => right.height - left.height || compareQualityCandidates(left, right))
     .map(({ rank: _rank, score: _score, ...option }, index) => ({
       ...option,
       id: `q${index}`
     }));
-
-  return ordered;
 }
 
-export function assertHasQualityOptions(metadata: VideoMetadata, maxUploadBytes: number): QualityOption[] {
-  const qualityOptions = buildQualityOptions(metadata, maxUploadBytes);
+export function assertHasQualityOptions(
+  metadata: VideoMetadata,
+  maxUploadBytes: number,
+  audioTrackOptions: AudioTrackOption[] = buildAudioTrackOptions(metadata, maxUploadBytes)
+): QualityOption[] {
+  const qualityOptions = buildQualityOptions(metadata, maxUploadBytes, audioTrackOptions);
 
   if (qualityOptions.length === 0) {
     throw new UserVisibleError(VIDEO_OPTIONS_ERROR_MESSAGE);
   }
 
   return qualityOptions;
+}
+
+export function shouldPromptForAudioLanguage(selectedQuality: QualityOption, audioTrackOptions: AudioTrackOption[]): boolean {
+  return selectedQuality.source === "separate" && selectedQuality.supportsAudioSelection && audioTrackOptions.length > 0;
 }
 
 export function getQualityOptionById(qualityOptions: QualityOption[], optionId: string | null): QualityOption {
@@ -232,10 +423,41 @@ export function getQualityOptionById(qualityOptions: QualityOption[], optionId: 
   return option;
 }
 
+export function getAudioTrackByLanguage(
+  audioTrackOptions: AudioTrackOption[],
+  audioLanguage: AudioLanguage | null
+): AudioTrackOption {
+  const option = audioTrackOptions.find((audioTrackOption) => audioTrackOption.language === audioLanguage);
+
+  if (!option) {
+    throw new UserVisibleError("Выбранная аудиодорожка больше недоступна. Пришлите ссылку заново.");
+  }
+
+  return option;
+}
+
+export function formatRequestedQualityLabel(
+  selectedQuality: QualityOption | null,
+  selectedAudioTrack: AudioTrackOption | null,
+  requestedMode: RequestedMode
+): string | null {
+  if (requestedMode === "audio_mp3") {
+    return selectedAudioTrack ? `mp3 ${selectedAudioTrack.language}` : "mp3";
+  }
+
+  if (!selectedQuality) {
+    return null;
+  }
+
+  const resolvedLanguage = selectedAudioTrack?.language ?? selectedQuality.defaultAudioLanguage;
+  return resolvedLanguage ? `${selectedQuality.height}p ${resolvedLanguage}` : `${selectedQuality.height}p`;
+}
+
 export function selectDownloadPlan(
   requestedMode: RequestedMode,
   maxUploadBytes: number,
-  selectedQuality: QualityOption | null = null
+  selectedQuality: QualityOption | null = null,
+  selectedAudioTrack: AudioTrackOption | null = null
 ): DownloadPlan {
   switch (requestedMode) {
     case "video_quality": {
@@ -247,19 +469,22 @@ export function selectDownloadPlan(
         throw new UserVisibleError("Выбранное качество превышает лимит отправки в 2 GB.");
       }
 
+      const resolvedAudioFormatId = selectedAudioTrack?.formatId ?? selectedQuality.defaultAudioFormatId;
+
       return {
         mode: requestedMode,
-        formatSelector: selectedQuality.audioFormatId
-          ? `${selectedQuality.videoFormatId}+${selectedQuality.audioFormatId}`
+        formatSelector: resolvedAudioFormatId
+          ? `${selectedQuality.videoFormatId}+${resolvedAudioFormatId}`
           : selectedQuality.videoFormatId,
         outputKind: "video",
-        targetExtension: "mp4"
+        targetExtension: "mp4",
+        videoProcessing: selectedQuality.source === "transcode" ? "transcode" : "direct"
       };
     }
     case "audio_mp3":
       return {
         mode: requestedMode,
-        formatSelector: "bestaudio/best",
+        formatSelector: selectedAudioTrack?.formatId ?? "bestaudio/best",
         outputKind: "audio",
         targetExtension: "mp3"
       };
@@ -268,6 +493,6 @@ export function selectDownloadPlan(
 
 export function assertWithinUploadLimit(fileSizeBytes: number, maxUploadBytes: number): void {
   if (fileSizeBytes > maxUploadBytes) {
-    throw new UserVisibleError("РС‚РѕРіРѕРІС‹Р№ С„Р°Р№Р» РїСЂРµРІС‹СЃРёР» Р»РёРјРёС‚ РІ 2 GB Рё РЅРµ РјРѕР¶РµС‚ Р±С‹С‚СЊ РѕС‚РїСЂР°РІР»РµРЅ С‡РµСЂРµР· Р±РѕС‚Р°.");
+    throw new UserVisibleError("Итоговый файл превысил лимит в 2 GB и не может быть отправлен через бота.");
   }
 }

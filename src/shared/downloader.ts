@@ -1,4 +1,4 @@
-import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { promises as fs } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -7,7 +7,7 @@ import { resolveFfmpegPath, resolveYtDlpPath } from "./binaries.js";
 import { UserVisibleError } from "./errors.js";
 import { assertWithinUploadLimit, selectDownloadPlan } from "./format-selector.js";
 import { detectPlatform } from "./url.js";
-import type { Env, QualityOption, RequestedMode, VideoFormat, VideoMetadata } from "./types.js";
+import type { AudioTrackOption, Env, QualityOption, RequestedMode, VideoFormat, VideoMetadata } from "./types.js";
 import { VideoMetadataSchema } from "./types.js";
 
 interface DownloadMediaInput {
@@ -15,6 +15,7 @@ interface DownloadMediaInput {
   sourceUrl: string;
   requestedMode: RequestedMode;
   selectedQuality?: QualityOption | null;
+  selectedAudioTrack?: AudioTrackOption | null;
   jobId: string;
   logger: Logger;
   onProgress?: (progressPercent: number) => Promise<void> | void;
@@ -82,15 +83,38 @@ function shouldUseCookiesForUrl(sourceUrl: string): boolean {
   return shouldUseCookiesForPlatform(detectPlatform(sourceUrl, null));
 }
 
-function buildCommonArgs(env: Env, options: { includeCookies: boolean }): string[] {
-  const args: string[] = [];
+export function buildPlatformDownloadArgs(platform: string | null): string[] {
+  return [];
+}
 
-  if (env.YTDLP_CONFIG_FILE?.trim()) {
-    args.push("--config-location", env.YTDLP_CONFIG_FILE.trim());
+export function resolveConfiguredPath(configuredPath: string | undefined | null, baseDir = process.cwd()): string | null {
+  const trimmed = configuredPath?.trim();
+  if (!trimmed) {
+    return null;
   }
 
-  if (options.includeCookies && env.YTDLP_COOKIES_FILE?.trim()) {
-    args.push("--cookies", env.YTDLP_COOKIES_FILE.trim());
+  return path.isAbsolute(trimmed) ? trimmed : path.resolve(baseDir, trimmed);
+}
+
+function buildCommonArgs(env: Env, options: { includeCookies: boolean }): string[] {
+  const args: string[] = [];
+  args.push("--socket-timeout", "30");
+  args.push("--retries", "3");
+  const configPath = resolveConfiguredPath(env.YTDLP_CONFIG_FILE);
+
+  if (configPath) {
+    args.push("--config-location", configPath);
+  }
+
+  if (options.includeCookies) {
+    const browserName = env.YTDLP_COOKIES_FROM_BROWSER?.trim();
+    const cookiesPath = resolveConfiguredPath(env.YTDLP_COOKIES_FILE);
+
+    if (browserName) {
+      args.push("--cookies-from-browser", browserName);
+    } else if (cookiesPath) {
+      args.push("--cookies", cookiesPath);
+    }
   }
 
   if (env.YTDLP_PROXY?.trim()) {
@@ -122,8 +146,8 @@ export function mapYtDlpErrorToUserMessage(error: unknown, stderr: string): stri
 
   const youtubeAuthMarkers = [
     "sign in to confirm you're not a bot",
-    "sign in to confirm you’re not a bot",
-    "sign in to confirm you�re not a bot",
+    "sign in to confirm youвЂ™re not a bot",
+    "sign in to confirm youпїЅre not a bot",
     "use --cookies-from-browser or --cookies",
     "cookies are no longer valid",
     "please sign in",
@@ -174,40 +198,49 @@ function isYoutubeAuthError(error: unknown, stderr: string): boolean {
   return mapYtDlpErrorToUserMessage(error, stderr) === YTDLP_YOUTUBE_AUTH_ERROR_MESSAGE;
 }
 
-async function buildYoutubeCookiesDiagnostic(env: Env): Promise<string | null> {
-  const cookiesPath = env.YTDLP_COOKIES_FILE?.trim();
+function collectCookieNames(raw: string): { youtubeNames: Set<string>; googleNames: Set<string> } {
+  const youtubeNames = new Set<string>();
+  const googleNames = new Set<string>();
+
+  for (const line of raw.split(/\r?\n/u)) {
+    if (!line || line.startsWith("#")) {
+      continue;
+    }
+
+    const parts = line.split("\t");
+    if (parts.length < 7) {
+      continue;
+    }
+
+    const domain = parts[0]?.toLowerCase() ?? "";
+    const name = parts[5] ?? "";
+
+    if (domain === "youtube.com" || domain === ".youtube.com" || domain === "www.youtube.com") {
+      youtubeNames.add(name);
+    }
+
+    if (domain === "google.com" || domain === ".google.com") {
+      googleNames.add(name);
+    }
+  }
+
+  return { youtubeNames, googleNames };
+}
+
+export async function buildYoutubeCookiesDiagnostic(
+  configuredCookiesPath: string | undefined | null,
+  baseDir = process.cwd()
+): Promise<string | null> {
+  const cookiesPath = resolveConfiguredPath(configuredCookiesPath, baseDir);
   if (!cookiesPath) {
     return null;
   }
 
   try {
     const raw = await fs.readFile(cookiesPath, "utf8");
-    const youtubeNames = new Set<string>();
-    const googleNames = new Set<string>();
-
-    for (const line of raw.split(/\r?\n/u)) {
-      if (!line || line.startsWith("#")) {
-        continue;
-      }
-
-      const parts = line.split("\t");
-      if (parts.length < 7) {
-        continue;
-      }
-
-      const domain = parts[0]?.toLowerCase() ?? "";
-      const name = parts[5] ?? "";
-
-      if (domain === "youtube.com" || domain === ".youtube.com") {
-        youtubeNames.add(name);
-      }
-
-      if (domain === "google.com" || domain === ".google.com") {
-        googleNames.add(name);
-      }
-    }
-
+    const { youtubeNames, googleNames } = collectCookieNames(raw);
     const youtubeMissing = YOUTUBE_AUTH_COOKIE_NAMES.filter((name) => !youtubeNames.has(name));
+
     if (youtubeMissing.length === 0) {
       return null;
     }
@@ -236,7 +269,11 @@ async function mapYtDlpErrorToUserMessageWithDiagnostics(error: unknown, stderr:
     return baseMessage;
   }
 
-  const diagnostic = await buildYoutubeCookiesDiagnostic(env);
+  if (env.YTDLP_COOKIES_FROM_BROWSER?.trim()) {
+    return baseMessage;
+  }
+
+  const diagnostic = await buildYoutubeCookiesDiagnostic(env.YTDLP_COOKIES_FILE);
   if (!diagnostic) {
     return baseMessage;
   }
@@ -320,6 +357,7 @@ function runProcessWithProgress(
   return new Promise((resolve, reject) => {
     logger.info({ args }, "Running yt-dlp");
 
+    const DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
     const proc = ytdlp.exec(args);
     const stdoutStream = proc.ytDlpProcess?.stdout;
     const stderrStream = proc.ytDlpProcess?.stderr;
@@ -368,15 +406,27 @@ function runProcessWithProgress(
       });
     });
 
-    proc.once("close", () => {
+    const timeoutHandle = setTimeout(() => {
+      proc.ytDlpProcess?.kill();
+      reject(new UserVisibleError("Загрузка видео превысила лимит ожидания (10 минут). Попробуйте ещё раз."));
+    }, DOWNLOAD_TIMEOUT_MS);
+
+    proc.once("close", (code: number | null) => {
+      clearTimeout(timeoutHandle);
+      if (code !== 0 && code !== null) {
+        logger.error({ args, code, stderr, stdout, detectedFile, sourceUrl }, "yt-dlp exited with non-zero code");
+        reject(new UserVisibleError(`${YTDLP_PROCESS_ERROR_MESSAGE}\nstderr: ${stderr.slice(-600)}`));
+        return;
+      }
       resolve({ detectedFile });
     });
 
     proc.once("error", (error: Error) => {
+      clearTimeout(timeoutHandle);
       logger.error({ args, error, stderr, stdout, detectedFile, sourceUrl }, "yt-dlp process failed");
       void mapYtDlpErrorToUserMessageWithDiagnostics(error, stderr, env)
-        .then((message) => reject(new UserVisibleError(message)))
-        .catch(() => reject(new UserVisibleError(mapYtDlpErrorToUserMessage(error, stderr))));
+        .then((message) => reject(new UserVisibleError(`${message}\nstderr: ${stderr.slice(-600)}`)))
+        .catch(() => reject(new UserVisibleError(`${mapYtDlpErrorToUserMessage(error, stderr)}\nstderr: ${stderr.slice(-600)}`)));
     });
   });
 }
@@ -384,26 +434,42 @@ function runProcessWithProgress(
 function simplifyFormats(rawFormats: unknown[]): VideoFormat[] {
   return rawFormats
     .filter((format): format is Record<string, unknown> => Boolean(format && typeof format === "object"))
-    .map((format) => ({
-      formatId: String(format.format_id ?? ""),
-      ext: typeof format.ext === "string" ? format.ext : null,
-      container: typeof format.container === "string" ? format.container : null,
-      width: typeof format.width === "number" ? format.width : null,
-      height: typeof format.height === "number" ? format.height : null,
-      filesizeBytes:
-        typeof format.filesize === "number"
-          ? format.filesize
-          : typeof format.filesize_approx === "number"
-            ? format.filesize_approx
-            : null,
-      videoCodec: typeof format.vcodec === "string" ? format.vcodec : null,
-      audioCodec: typeof format.acodec === "string" ? format.acodec : null,
-      hasVideo: typeof format.vcodec === "string" && format.vcodec !== "none",
-      hasAudio: typeof format.acodec === "string" && format.acodec !== "none",
-      formatNote: typeof format.format_note === "string" ? format.format_note : null,
-      protocol: typeof format.protocol === "string" ? format.protocol : null,
-      tbrKbps: typeof format.tbr === "number" ? format.tbr : null
-    }));
+    .map((format) => {
+      const rawVideoCodec = typeof format.vcodec === "string" ? format.vcodec : null;
+      const rawAudioCodec = typeof format.acodec === "string" ? format.acodec : null;
+      const audioExt = typeof format.audio_ext === "string" ? format.audio_ext.toLowerCase() : "";
+      const resolution = typeof format.resolution === "string" ? format.resolution.toLowerCase() : "";
+      const formatLabel = typeof format.format === "string" ? format.format.toLowerCase() : "";
+      const inferredAudioOnly =
+        rawVideoCodec === "none" &&
+        (resolution.includes("audio only") || formatLabel.includes("audio only") || (audioExt.length > 0 && audioExt !== "none"));
+
+      return {
+        formatId: String(format.format_id ?? ""),
+        ext: typeof format.ext === "string" ? format.ext : null,
+        container: typeof format.container === "string" ? format.container : null,
+        width: typeof format.width === "number" ? format.width : null,
+        height: typeof format.height === "number" ? format.height : null,
+        filesizeBytes:
+          typeof format.filesize === "number"
+            ? format.filesize
+            : typeof format.filesize_approx === "number"
+              ? format.filesize_approx
+              : null,
+        videoCodec: rawVideoCodec,
+        audioCodec: rawAudioCodec,
+        hasVideo: rawVideoCodec !== null && rawVideoCodec !== "none",
+        hasAudio:
+          rawAudioCodec !== null
+            ? rawAudioCodec !== "none"
+            : inferredAudioOnly,
+        formatNote: typeof format.format_note === "string" ? format.format_note : null,
+        protocol: typeof format.protocol === "string" ? format.protocol : null,
+        tbrKbps: typeof format.tbr === "number" ? format.tbr : null,
+        language: typeof format.language === "string" ? format.language : null,
+        languagePreference: typeof format.language_preference === "number" ? format.language_preference : null
+      };
+    });
 }
 
 export async function fetchMetadata(sourceUrl: string, env: Env, logger: Logger): Promise<VideoMetadata> {
@@ -492,14 +558,201 @@ async function findLargestMediaFile(outputDir: string): Promise<string> {
   return largest.fullPath;
 }
 
+async function transcodeVideoToTelegramMp4(
+  inputPath: string,
+  outputDir: string,
+  ffmpegPath: string,
+  logger: Logger
+): Promise<string> {
+  const outputPath = path.join(outputDir, `${path.parse(inputPath).name}.telegram.mp4`);
+
+  await fs.rm(outputPath, { force: true }).catch(() => undefined);
+
+  const args = [
+    "-y",
+    "-analyzeduration", "100000000",
+    "-probesize", "100000000",
+    "-i",
+    inputPath,
+    "-sn",
+    "-dn",
+    "-vf",
+    "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+    "-c:v",
+    "libx264",
+    "-preset",
+    "fast",
+    "-pix_fmt",
+    "yuv420p",
+    "-movflags",
+    "+faststart",
+    "-c:a",
+    "aac",
+    "-b:a",
+    "192k",
+    outputPath
+  ];
+
+  logger.info({ inputPath, outputPath, args }, "Transcoding media for Telegram compatibility");
+
+  await new Promise<void>((resolve, reject) => {
+    const proc = spawn(ffmpegPath, args, { stdio: ["ignore", "pipe", "pipe"] });
+    let stderr = "";
+    let stdout = "";
+
+    proc.stdout.on("data", (chunk: Buffer | string) => {
+      stdout += chunk.toString();
+    });
+
+    proc.stderr.on("data", (chunk: Buffer | string) => {
+      stderr += chunk.toString();
+    });
+
+    proc.once("error", (error) => {
+      logger.error({ error, stderr, stdout, inputPath, outputPath }, "ffmpeg process failed to start");
+      reject(new UserVisibleError(`${YTDLP_PROCESS_ERROR_MESSAGE} ffmpeg error: ${(error as Error).message}`));
+    });
+
+    proc.once("close", (code) => {
+      if (code === 0) {
+        resolve();
+        return;
+      }
+
+      logger.error({ code, stderr, stdout, inputPath, outputPath }, "ffmpeg transcoding failed");
+      reject(new UserVisibleError(`${YTDLP_PROCESS_ERROR_MESSAGE} ffmpeg stderr: ${stderr.slice(-500)}`));
+    });
+  });
+
+  if (inputPath !== outputPath) {
+    await fs.rm(inputPath, { force: true }).catch(() => undefined);
+  }
+
+  return outputPath;
+}
+
+async function downloadRutubeViaFfmpeg(
+  ytdlp: YTDlpWrapInstance,
+  formatSelector: string,
+  sourceUrl: string,
+  outputDir: string,
+  ffmpegPath: string,
+  env: Env,
+  logger: Logger
+): Promise<string> {
+  const urlArgs = [
+    "--no-playlist",
+    "--no-warnings",
+    "--no-check-formats",
+    "-f",
+    formatSelector,
+    "--print",
+    "urls",
+    ...buildCommonArgs(env, { includeCookies: shouldUseCookiesForUrl(sourceUrl) }),
+    sourceUrl
+  ];
+
+  const { stdout } = await runProcessForOutput(ytdlp, urlArgs, env, logger, sourceUrl);
+  const hlsUrl = stdout.trim().split(/\r?\n/u)[0];
+
+  if (!hlsUrl || !hlsUrl.startsWith("http")) {
+    throw new UserVisibleError("Не удалось получить прямую ссылку на поток Rutube.");
+  }
+
+  logger.info({ hlsUrl: `${hlsUrl.slice(0, 80)}...` }, "Got Rutube HLS URL, transcoding directly with ffmpeg");
+
+  const outputPath = path.join(outputDir, "rutube_video.mp4");
+  await fs.rm(outputPath, { force: true }).catch(() => undefined);
+
+  const ffmpegArgs = [
+    "-y",
+    "-i",
+    hlsUrl,
+    "-sn",
+    "-dn",
+    "-vf",
+    "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+    "-c:v",
+    "libx264",
+    "-preset",
+    "fast",
+    "-pix_fmt",
+    "yuv420p",
+    "-movflags",
+    "+faststart",
+    "-c:a",
+    "aac",
+    "-b:a",
+    "192k",
+    outputPath
+  ];
+
+  logger.info({ outputPath, ffmpegArgs }, "Transcoding Rutube HLS directly");
+
+  await new Promise<void>((resolve, reject) => {
+    const proc = spawn(ffmpegPath, ffmpegArgs, { stdio: ["ignore", "pipe", "pipe"] });
+    let stderr = "";
+    let stdout = "";
+
+    proc.stdout.on("data", (chunk: Buffer | string) => {
+      stdout += chunk.toString();
+    });
+    proc.stderr.on("data", (chunk: Buffer | string) => {
+      stderr += chunk.toString();
+    });
+
+    const timeoutHandle = setTimeout(() => {
+      proc.kill();
+      reject(new UserVisibleError("Загрузка видео превысила лимит ожидания (10 минут). Попробуйте ещё раз."));
+    }, 10 * 60 * 1000);
+
+    proc.once("error", (error) => {
+      clearTimeout(timeoutHandle);
+      logger.error({ error, stderr, stdout }, "ffmpeg Rutube direct transcode failed to start");
+      reject(new UserVisibleError(`${YTDLP_PROCESS_ERROR_MESSAGE} ffmpeg error: ${(error as Error).message}`));
+    });
+
+    proc.once("close", (code) => {
+      clearTimeout(timeoutHandle);
+      if (code === 0) {
+        resolve();
+        return;
+      }
+      logger.error({ code, stderr, stdout, outputPath }, "ffmpeg Rutube direct transcode failed");
+      reject(new UserVisibleError(`${YTDLP_PROCESS_ERROR_MESSAGE} ffmpeg stderr: ${stderr.slice(-500)}`));
+    });
+  });
+
+  return outputPath;
+}
+
 export async function downloadMedia(input: DownloadMediaInput): Promise<DownloadResult> {
   const maxUploadBytes = input.env.MAX_UPLOAD_MB * 1024 * 1024;
-  const plan = selectDownloadPlan(input.requestedMode, maxUploadBytes, input.selectedQuality ?? null);
+  const plan = selectDownloadPlan(
+    input.requestedMode,
+    maxUploadBytes,
+    input.selectedQuality ?? null,
+    input.selectedAudioTrack ?? null
+  );
   const outputDir = path.join(input.env.DOWNLOAD_DIR, input.jobId);
   const ytdlp = buildYtDlpWrap(input.env);
   const ffmpegPath = resolveFfmpegPath(input.env);
+  const platform = detectPlatform(input.sourceUrl, null);
 
   await fs.mkdir(outputDir, { recursive: true });
+
+  if (platform === "rutube" && plan.outputKind === "video") {
+    await Promise.resolve(input.onProgress?.(10)).catch(() => undefined);
+    const localPath = await downloadRutubeViaFfmpeg(
+      ytdlp, plan.formatSelector, input.sourceUrl, outputDir, ffmpegPath, input.env, input.logger
+    );
+    const fileName = path.basename(localPath);
+    const stats = await fs.stat(localPath);
+    assertWithinUploadLimit(stats.size, maxUploadBytes);
+    return { localPath, fileName, fileSizeBytes: stats.size, outputKind: "video" };
+  }
+
+  const needsCompatibilityTranscode = plan.outputKind === "video" && plan.videoProcessing === "transcode";
 
   const args = [
     "--no-playlist",
@@ -509,6 +762,7 @@ export async function downloadMedia(input: DownloadMediaInput): Promise<Download
     "--no-check-formats",
     "--ffmpeg-location",
     ffmpegPath,
+    ...buildPlatformDownloadArgs(platform),
     "-o",
     buildOutputTemplate(outputDir),
     "-f",
@@ -518,6 +772,8 @@ export async function downloadMedia(input: DownloadMediaInput): Promise<Download
 
   if (plan.outputKind === "audio") {
     args.push("-x", "--audio-format", "mp3", "--audio-quality", "0", "--embed-thumbnail");
+  } else if (needsCompatibilityTranscode) {
+    args.push("--merge-output-format", "mkv");
   } else {
     args.push("--merge-output-format", "mp4", "--remux-video", "mp4");
   }
@@ -525,7 +781,15 @@ export async function downloadMedia(input: DownloadMediaInput): Promise<Download
   args.push(input.sourceUrl);
 
   const { detectedFile } = await runProcessWithProgress(ytdlp, args, input.env, input.logger, input.sourceUrl, input.onProgress);
-  const localPath = detectedFile ?? (await findLargestMediaFile(outputDir));
+  let localPath = detectedFile ?? (await findLargestMediaFile(outputDir));
+
+  if (needsCompatibilityTranscode) {
+    await Promise.resolve(input.onProgress?.(90)).catch((error: unknown) => {
+      input.logger.warn({ error }, "Download progress callback failed before transcoding");
+    });
+    localPath = await transcodeVideoToTelegramMp4(localPath, outputDir, ffmpegPath, input.logger);
+  }
+
   const fileName = path.basename(localPath);
   const stats = await fs.stat(localPath);
 

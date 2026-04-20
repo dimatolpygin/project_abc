@@ -5,6 +5,16 @@ export const RequestedModeSchema = z.enum([
   "audio_mp3",
 ]);
 
+export const CallbackActionSchema = z.enum([
+  "go",
+  "back",
+]);
+
+export const AudioLanguageSchema = z.enum([
+  "en",
+  "ru",
+]);
+
 export const JobStatusSchema = z.enum([
   "queued",
   "downloading",
@@ -34,6 +44,7 @@ export const EnvSchema = z.object({
   FFMPEG_PATH: z.string().optional(),
   YTDLP_CONFIG_FILE: z.string().optional(),
   YTDLP_COOKIES_FILE: z.string().optional(),
+  YTDLP_COOKIES_FROM_BROWSER: z.string().optional(),
   YTDLP_PROXY: z.string().optional(),
   YTDLP_JS_RUNTIME: z.string().optional(),
   TELEGRAM_FILE_PATH_BASE: z.string().optional()
@@ -46,10 +57,32 @@ export const BotTokenEnvSchema = z.object({
 export const CallbackPayloadSchema = z.object({
   version: z.literal("1"),
   requestId: z.string().uuid(),
-  mode: RequestedModeSchema,
+  action: CallbackActionSchema,
+  mode: RequestedModeSchema.nullable(),
   optionId: z.string().regex(/^q\d+$/u).nullable(),
+  audioLanguage: AudioLanguageSchema.nullable(),
   issuedAt: z.number().int().positive()
 }).superRefine((value, ctx) => {
+  if (value.action === "back") {
+    if (value.mode !== null || value.optionId !== null || value.audioLanguage !== null) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Back callback must not include mode, optionId or audioLanguage"
+      });
+    }
+
+    return;
+  }
+
+  if (value.mode === null) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Go callback requires mode",
+      path: ["mode"]
+    });
+    return;
+  }
+
   if (value.mode === "video_quality" && !value.optionId) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
@@ -80,7 +113,19 @@ export const VideoFormatSchema = z.object({
   hasAudio: z.boolean().optional(),
   formatNote: z.string().nullable().optional(),
   protocol: z.string().nullable().optional(),
-  tbrKbps: z.number().nullable().optional()
+  tbrKbps: z.number().nullable().optional(),
+  language: z.string().nullable().optional(),
+  languagePreference: z.number().nullable().optional()
+});
+
+export const AudioTrackOptionSchema = z.object({
+  id: z.string().regex(/^l\d+$/u),
+  language: AudioLanguageSchema,
+  label: z.string().min(1),
+  requestedLanguage: z.string().min(1),
+  formatId: z.string().min(1),
+  audioCodec: z.string().nullable(),
+  filesizeBytes: z.number().int().positive().nullable()
 });
 
 export const QualityOptionSchema = z.object({
@@ -90,10 +135,12 @@ export const QualityOptionSchema = z.object({
   height: z.number().int().positive(),
   estimatedSizeBytes: z.number().int().positive().nullable(),
   videoFormatId: z.string().min(1),
-  audioFormatId: z.string().nullable(),
+  defaultAudioFormatId: z.string().nullable(),
+  defaultAudioLanguage: AudioLanguageSchema.nullable(),
   videoCodec: z.string().min(1),
   audioCodec: z.string().nullable(),
-  source: z.enum(["progressive", "separate"])
+  source: z.enum(["progressive", "separate", "transcode"]),
+  supportsAudioSelection: z.boolean()
 });
 
 export const VideoMetadataSchema = z.object({
@@ -120,6 +167,7 @@ export const DownloadRequestCacheSchema = z.object({
   platform: PlatformSchema,
   extractorKey: z.string().nullable(),
   qualityOptions: z.array(QualityOptionSchema),
+  audioTrackOptions: z.array(AudioTrackOptionSchema),
   createdAt: z.string().datetime()
 });
 
@@ -131,6 +179,7 @@ export const QueueJobPayloadSchema = z.object({
   sourceUrl: z.string().url(),
   requestedMode: RequestedModeSchema,
   selectedQuality: QualityOptionSchema.nullable(),
+  selectedAudioTrack: AudioTrackOptionSchema.nullable(),
   statusMessageId: z.number().int().positive(),
   correlationId: z.string().min(1),
   sourceTitle: z.string().min(1)
@@ -155,14 +204,27 @@ export const QueueJobPayloadSchema = z.object({
 export type Env = z.infer<typeof EnvSchema>;
 export type BotTokenEnv = z.infer<typeof BotTokenEnvSchema>;
 export type RequestedMode = z.infer<typeof RequestedModeSchema>;
+export type CallbackAction = z.infer<typeof CallbackActionSchema>;
+export type AudioLanguage = z.infer<typeof AudioLanguageSchema>;
 export type JobStatus = z.infer<typeof JobStatusSchema>;
 export type Platform = z.infer<typeof PlatformSchema>;
 export type CallbackPayload = z.infer<typeof CallbackPayloadSchema>;
 export type VideoFormat = z.infer<typeof VideoFormatSchema>;
+export type AudioTrackOption = z.infer<typeof AudioTrackOptionSchema>;
 export type QualityOption = z.infer<typeof QualityOptionSchema>;
 export type VideoMetadata = z.infer<typeof VideoMetadataSchema>;
 export type DownloadRequestCache = z.infer<typeof DownloadRequestCacheSchema>;
 export type QueueJobPayload = z.infer<typeof QueueJobPayloadSchema>;
+
+const CALLBACK_ACTION_TO_CODE: Record<CallbackAction, string> = {
+  go: "g",
+  back: "b"
+};
+
+const CALLBACK_CODE_TO_ACTION: Record<string, CallbackAction> = {
+  g: "go",
+  b: "back"
+};
 
 const CALLBACK_MODE_TO_CODE: Record<RequestedMode, string> = {
   video_quality: "vq",
@@ -175,17 +237,27 @@ const CALLBACK_CODE_TO_MODE: Record<string, RequestedMode> = {
 };
 
 export function encodeCallbackData(payload: CallbackPayload): string {
-  return `${payload.version}|${payload.requestId}|${CALLBACK_MODE_TO_CODE[payload.mode]}|${payload.optionId ?? "-"}|${payload.issuedAt}`;
+  return [
+    payload.version,
+    payload.requestId,
+    CALLBACK_ACTION_TO_CODE[payload.action],
+    payload.mode ? CALLBACK_MODE_TO_CODE[payload.mode] : "-",
+    payload.optionId ?? "-",
+    payload.audioLanguage ?? "-",
+    String(payload.issuedAt)
+  ].join("|");
 }
 
 export function decodeCallbackData(raw: string): CallbackPayload | null {
-  const [version, requestId, modeCode, optionId, issuedAt] = raw.split("|");
+  const [version, requestId, actionCode, modeCode, optionId, audioLanguage, issuedAt] = raw.split("|");
 
   const parsed = CallbackPayloadSchema.safeParse({
     version,
     requestId,
-    mode: CALLBACK_CODE_TO_MODE[modeCode ?? ""],
+    action: CALLBACK_CODE_TO_ACTION[actionCode ?? ""],
+    mode: modeCode && modeCode !== "-" ? CALLBACK_CODE_TO_MODE[modeCode] : null,
     optionId: optionId && optionId !== "-" ? optionId : null,
+    audioLanguage: audioLanguage && audioLanguage !== "-" ? audioLanguage : null,
     issuedAt: Number(issuedAt)
   });
 

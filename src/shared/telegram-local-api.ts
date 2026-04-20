@@ -7,6 +7,12 @@ interface LocalTelegramApiClientOptions {
   botToken: string;
 }
 
+interface TelegramMessage {
+  message_id: number;
+  video?: { file_id: string };
+  audio?: { file_id: string };
+}
+
 export class LocalTelegramApiClient {
   constructor(private readonly options: LocalTelegramApiClientOptions) {}
 
@@ -50,7 +56,7 @@ export class LocalTelegramApiClient {
   }
 
   private async buildFileForm(
-    fieldName: "document" | "audio",
+    fieldName: "document" | "audio" | "video",
     chatId: number | string,
     localPath: string,
     caption?: string
@@ -64,6 +70,11 @@ export class LocalTelegramApiClient {
 
     if (caption) {
       form.set("caption", caption);
+      form.set("parse_mode", "HTML");
+    }
+
+    if (fieldName === "video") {
+      form.set("supports_streaming", "true");
     }
 
     return form;
@@ -81,7 +92,30 @@ export class LocalTelegramApiClient {
     await this.requestForm("sendDocument", await this.buildFileForm("document", chatId, localPath, caption));
   }
 
-  async sendAudioFromPath(chatId: number | string, localPath: string, caption?: string): Promise<void> {
-    await this.requestForm("sendAudio", await this.buildFileForm("audio", chatId, localPath, caption));
+  async sendAudioFromPath(chatId: number | string, localPath: string, caption?: string): Promise<string> {
+    const msg = await this.requestForm<TelegramMessage>("sendAudio", await this.buildFileForm("audio", chatId, localPath, caption));
+    return msg.audio?.file_id ?? "";
+  }
+
+  async sendVideoFromPath(chatId: number | string, localPath: string, caption?: string): Promise<string> {
+    const msg = await this.requestForm<TelegramMessage>("sendVideo", await this.buildFileForm("video", chatId, localPath, caption));
+    return msg.video?.file_id ?? "";
+  }
+
+  async sendAudioByFileId(chatId: number | string, fileId: string, caption?: string): Promise<void> {
+    await this.requestJson("sendAudio", {
+      chat_id: chatId,
+      audio: fileId,
+      ...(caption ? { caption, parse_mode: "HTML" } : {})
+    });
+  }
+
+  async sendVideoByFileId(chatId: number | string, fileId: string, caption?: string): Promise<void> {
+    await this.requestJson("sendVideo", {
+      chat_id: chatId,
+      video: fileId,
+      supports_streaming: true,
+      ...(caption ? { caption, parse_mode: "HTML" } : {})
+    });
   }
 }

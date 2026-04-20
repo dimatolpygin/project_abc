@@ -16,7 +16,28 @@
       "Bash(bin/yt-dlp.exe --help)",
       "Bash(bin/yt-dlp.exe --list-formats --js-runtimes \"node:E:/node.exe\" --cookies ./cookies.txt \"https://www.youtube.com/watch?v=X9UKt_qtzvc\")",
       "Bash(grep -E \"\\\\.ts$\")",
-      "Bash(grep -E \"\\(\\\\.env|package\\\\.json\\)$\")"
+      "Bash(grep -E \"\\(\\\\.env|package\\\\.json\\)$\")",
+      "Bash(grep *)",
+      "Bash(npm install *)",
+      "Bash(D:/claude/video_save_bot/bin/ffprobe.exe *)",
+      "Bash(D:/claude/video_save_bot/bin/ffmpeg.exe -i \"D:/claude/video_save_bot/downloads/885def54-ba7f-48db-8166-905a0397df11/Buldak [294d86338f922b046adc7bd74d7ed800].mp4\")",
+      "Bash(D:/claude/video_save_bot/bin/ffmpeg.exe -y -analyzeduration 100000000 -probesize 100000000 -i \"D:/claude/video_save_bot/downloads/885def54-ba7f-48db-8166-905a0397df11/Buldak [294d86338f922b046adc7bd74d7ed800].mp4\" -sn -dn -vf \"scale=trunc\\(iw/2\\)*2:trunc\\(ih/2\\)*2\" -c:v libx264 -preset fast -pix_fmt yuv420p -movflags +faststart -c:a aac -b:a 192k \"D:/claude/video_save_bot/downloads/885def54-ba7f-48db-8166-905a0397df11/test_fixed.mp4\")",
+      "Bash(D:/claude/video_save_bot/bin/ffmpeg.exe -y -analyzeduration 100000000 -probesize 100000000 -err_detect ignore_err -fflags \"+genpts+igndts\" -i \"D:/claude/video_save_bot/downloads/885def54-ba7f-48db-8166-905a0397df11/Buldak [294d86338f922b046adc7bd74d7ed800].mp4\" -sn -dn -vf \"scale=trunc\\(iw/2\\)*2:trunc\\(ih/2\\)*2\" -c:v libx264 -preset fast -pix_fmt yuv420p -movflags +faststart -c:a aac -b:a 192k \"D:/claude/video_save_bot/downloads/885def54-ba7f-48db-8166-905a0397df11/test_fixed.mp4\")",
+      "Bash(bin/yt-dlp.exe --downloader ffmpeg --merge-output-format mkv --no-check-formats --download-sections \"*0:00:00-0:00:10\" -f \"default-279-0\" --socket-timeout 30 --retries 3 --js-runtimes \"node:E:/node.exe\" -o \"downloads/test_rutube_mkv.%\\(ext\\)s\" \"https://rutube.ru/video/294d86338f922b046adc7bd74d7ed800/\")",
+      "Bash(D:/claude/video_save_bot/bin/ffmpeg.exe -y -analyzeduration 100000000 -probesize 100000000 -i \"D:/claude/video_save_bot/downloads/test_rutube_mkv.mp4\" -sn -dn -vf \"scale=trunc\\(iw/2\\)*2:trunc\\(ih/2\\)*2\" -c:v libx264 -preset fast -pix_fmt yuv420p -movflags +faststart -c:a aac -b:a 192k \"D:/claude/video_save_bot/downloads/test_rutube_transcoded.mp4\")",
+      "Bash(D:/claude/video_save_bot/bin/ffmpeg.exe -i \"D:/claude/video_save_bot/downloads/test_rutube_mkv.mp4\")",
+      "Bash(bin/yt-dlp.exe --downloader ffmpeg --no-check-formats --download-sections \"*0:00:00-0:00:10\" -f \"default-279-0\" --socket-timeout 30 --retries 3 --js-runtimes \"node:E:/node.exe\" -o \"downloads/test_rutube.%\\(ext\\)s\" --merge-output-format mkv \"https://rutube.ru/video/294d86338f922b046adc7bd74d7ed800/\")",
+      "Bash(bin/yt-dlp.exe --downloader ffmpeg --downloader-args \"ffmpeg_o:-movflags +faststart\" --no-check-formats --download-sections \"*0:00:00-0:00:10\" -f \"default-279-0\" --socket-timeout 30 --retries 3 --js-runtimes \"node:E:/node.exe\" -o \"downloads/test_rutube_fast.%\\(ext\\)s\" \"https://rutube.ru/video/294d86338f922b046adc7bd74d7ed800/\")",
+      "Bash(D:/claude/video_save_bot/bin/ffmpeg.exe -y -analyzeduration 100000000 -probesize 100000000 -i \"D:/claude/video_save_bot/downloads/test_rutube_fast.mp4\" -sn -dn -vf \"scale=trunc\\(iw/2\\)*2:trunc\\(ih/2\\)*2\" -c:v libx264 -preset fast -pix_fmt yuv420p -movflags +faststart -c:a aac -b:a 192k \"D:/claude/video_save_bot/downloads/test_transcoded_final.mp4\")",
+      "Bash(D:/claude/video_save_bot/bin/ffmpeg.exe -i \"D:/claude/video_save_bot/downloads/test_rutube_fast.mp4\")",
+      "Bash(bin/yt-dlp.exe --no-check-formats --download-sections \"*0:00:00-0:00:10\" -f \"default-279-0\" --socket-timeout 30 --retries 3 --js-runtimes \"node:E:/node.exe\" -o \"downloads/test_rutube_ts.%\\(ext\\)s\" --merge-output-format ts \"https://rutube.ru/video/294d86338f922b046adc7bd74d7ed800/\")",
+      "Bash(bin/yt-dlp.exe --no-check-formats --download-sections \"*0:00:00-0:00:10\" -f \"default-279-0\" --socket-timeout 30 --retries 3 --js-runtimes \"node:E:/node.exe\" -o \"downloads/test_rutube_native.%\\(ext\\)s\" \"https://rutube.ru/video/294d86338f922b046adc7bd74d7ed800/\")",
+      "Bash(D:/claude/video_save_bot/bin/ffmpeg.exe -y -f h264 -i \"D:/claude/video_save_bot/downloads/test_rutube_fast.mp4\" -c:v libx264 -preset fast -pix_fmt yuv420p -movflags +faststart -an \"D:/claude/video_save_bot/downloads/test_h264_raw.mp4\")",
+      "Bash(npx tsc *)",
+      "Bash(bin/yt-dlp.exe --no-playlist --no-warnings --no-check-formats -f \"default-279-0\" --print urls --socket-timeout 30 --retries 3 --js-runtimes \"node:E:/node.exe\" \"https://rutube.ru/video/294d86338f922b046adc7bd74d7ed800/\")",
+      "Bash(D:/claude/video_save_bot/bin/ffmpeg.exe -i D:/claude/video_save_bot/downloads/test_direct_transcode.mp4)",
+      "Bash(git add *)",
+      "Bash(git commit -m ' *)"
     ]
   }
 }
