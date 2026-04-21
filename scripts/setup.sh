@@ -48,15 +48,15 @@ cd "$APP_DIR"
 echo "[4/7] Настройка переменных окружения..."
 echo "Введите значения для следующих переменных (Enter — пропустить):"
 
-read -rp "  BOT_TOKEN: " BOT_TOKEN
-read -rp "  TELEGRAM_API_ID: " TELEGRAM_API_ID
-read -rp "  TELEGRAM_API_HASH: " TELEGRAM_API_HASH
-read -rp "  SUPABASE_URL (https://xxx.supabase.co): " SUPABASE_URL
-read -rp "  SUPABASE_SERVICE_ROLE_KEY: " SUPABASE_SERVICE_ROLE_KEY
-read -rp "  PROXY_URL (socks5://user:pass@host:1080): " PROXY_URL
-read -rp "  REDIS_HOST (xxx.upstash.io): " REDIS_HOST
-read -rp "  REDIS_PORT (6379): " REDIS_PORT
-read -rsp "  REDIS_PASSWORD: " REDIS_PASSWORD
+read -rp "  BOT_TOKEN: " BOT_TOKEN </dev/tty
+read -rp "  TELEGRAM_API_ID: " TELEGRAM_API_ID </dev/tty
+read -rp "  TELEGRAM_API_HASH: " TELEGRAM_API_HASH </dev/tty
+read -rp "  SUPABASE_URL (https://xxx.supabase.co): " SUPABASE_URL </dev/tty
+read -rp "  SUPABASE_SERVICE_ROLE_KEY: " SUPABASE_SERVICE_ROLE_KEY </dev/tty
+read -rp "  PROXY_URL (socks5://user:pass@host:1080): " PROXY_URL </dev/tty
+read -rp "  REDIS_HOST (xxx.upstash.io): " REDIS_HOST </dev/tty
+read -rp "  REDIS_PORT (6379): " REDIS_PORT </dev/tty
+read -rsp "  REDIS_PASSWORD: " REDIS_PASSWORD </dev/tty
 echo ""
 
 REDIS_PORT="${REDIS_PORT:-6379}"
