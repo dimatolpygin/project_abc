@@ -21,6 +21,7 @@
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.49.8",
+    "undici": "^7.10.0",
     "bullmq": "^5.58.5",
     "grammy": "^1.38.3",
     "ioredis": "^5.7.0",

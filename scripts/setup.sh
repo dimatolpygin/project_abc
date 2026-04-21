@@ -53,7 +53,13 @@ read -rp "  TELEGRAM_API_ID: " TELEGRAM_API_ID
 read -rp "  TELEGRAM_API_HASH: " TELEGRAM_API_HASH
 read -rp "  SUPABASE_URL (https://xxx.supabase.co): " SUPABASE_URL
 read -rp "  SUPABASE_SERVICE_ROLE_KEY: " SUPABASE_SERVICE_ROLE_KEY
-read -rp "  REDIS_URL (redis://...): " REDIS_URL
+read -rp "  PROXY_URL (socks5://user:pass@host:1080): " PROXY_URL
+read -rp "  REDIS_HOST (xxx.upstash.io): " REDIS_HOST
+read -rp "  REDIS_PORT (6379): " REDIS_PORT
+read -rsp "  REDIS_PASSWORD: " REDIS_PASSWORD
+echo ""
+
+REDIS_PORT="${REDIS_PORT:-6379}"
 
 cat > .env <<EOF
 # Telegram
@@ -67,8 +73,16 @@ TELEGRAM_FILE_PATH_BASE=/shared/media
 SUPABASE_URL=${SUPABASE_URL}
 SUPABASE_SERVICE_ROLE_KEY=${SUPABASE_SERVICE_ROLE_KEY}
 
-# Redis
-REDIS_URL=${REDIS_URL}
+# Proxy
+PROXY_URL=${PROXY_URL}
+
+# Redis (через gost TCP-туннель на localhost:16379)
+REDIS_URL=redis://:${REDIS_PASSWORD}@localhost:16379
+REDIS_HOST=${REDIS_HOST}
+REDIS_PORT=${REDIS_PORT}
+
+# yt-dlp proxy
+YTDLP_PROXY=${PROXY_URL}
 
 # App
 DOWNLOAD_DIR=./downloads
@@ -83,9 +97,9 @@ echo "[5/7] npm ci && npm run build..."
 npm ci
 npm run build
 
-# ── 6. Telegram Bot API (Docker) ─────────────────────────────────────────────
+# ── 6. Telegram Bot API + gost (Docker) ──────────────────────────────────────
 
-echo "[6/7] Запускаем Telegram Bot API контейнер..."
+echo "[6/7] Запускаем контейнеры (gost + Telegram Bot API)..."
 docker compose up -d
 
 # ── 7. PM2 ───────────────────────────────────────────────────────────────────
@@ -100,3 +114,7 @@ echo "=== Готово! Проверьте статус: ==="
 echo "  pm2 status"
 echo "  pm2 logs bot --lines 20"
 echo "  docker ps"
+echo ""
+echo "=== Проверка прокси: ==="
+echo "  curl -x http://localhost:3128 https://api.ipify.org   # должен вернуть IP прокси"
+echo "  redis-cli -p 16379 ping                               # должен вернуть PONG"

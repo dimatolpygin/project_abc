@@ -1,4 +1,15 @@
 services:
+  gost:
+    image: ginuerzh/gost:latest
+    command:
+      - -L=http://:3128
+      - -L=tcp://:16379/${REDIS_HOST}:${REDIS_PORT}
+      - -F=${PROXY_URL}
+    ports:
+      - "127.0.0.1:3128:3128"
+      - "127.0.0.1:16379:16379"
+    restart: unless-stopped
+
   telegram-bot-api:
     image: aiogram/telegram-bot-api:latest
     environment:
@@ -9,8 +20,11 @@ services:
       - --http-port=8081
       - --dir=/var/lib/telegram-bot-api
       - --temp-dir=/var/lib/telegram-bot-api/tmp
+      - --http-proxy=http://gost:3128
     ports:
       - "8081:8081"
     volumes:
       - ./downloads:/shared/media
+    depends_on:
+      - gost
     restart: unless-stopped

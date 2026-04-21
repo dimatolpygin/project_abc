@@ -14,7 +14,10 @@ import { LocalTelegramApiClient } from "../shared/telegram-local-api.js";
 import { buildRequestCard } from "../shared/text.js";
 import { PrepareJobPayloadSchema, type DownloadRequestCache, type PrepareJobPayload } from "../shared/types.js";
 
+import { setupGlobalProxy } from '../shared/proxy.js';
+
 const env = loadConfig();
+if (env.PROXY_URL) setupGlobalProxy(env.PROXY_URL);
 const logger = createLogger("prepare-worker");
 const redis = createRedisClient(env.REDIS_URL);
 const queue = createPrepareQueue(redis);

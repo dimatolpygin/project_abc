@@ -75,7 +75,8 @@ export const EnvSchema = z.object({
   YTDLP_COOKIES_FROM_BROWSER: z.string().optional(),
   YTDLP_PROXY: z.string().optional(),
   YTDLP_JS_RUNTIME: z.string().optional(),
-  TELEGRAM_FILE_PATH_BASE: z.string().optional()
+  TELEGRAM_FILE_PATH_BASE: z.string().optional(),
+  PROXY_URL: z.string().optional()
 });
 
 export const BotTokenEnvSchema = z.object({

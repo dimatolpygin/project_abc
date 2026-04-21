@@ -42,7 +42,10 @@ import {
 } from "../shared/types.js";
 import { extractFirstUrl, looksLikePlaylistUrl, normalizeSourceUrl } from "../shared/url.js";
 
+import { setupGlobalProxy } from '../shared/proxy.js';
+
 const env = loadConfig();
+if (env.PROXY_URL) setupGlobalProxy(env.PROXY_URL);
 const logger = createLogger("bot");
 const redis = createRedisClient(env.REDIS_URL);
 const prepareQueue = createPrepareQueue(redis);
