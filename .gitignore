@@ -6,3 +6,23 @@ coverage
 tmp
 shared-media
 *.log
+
+# Временные папки yt-dlp
+.tmp/
+.tmp2/
+.tmp-rutube/
+
+# Загрузки и кэш
+downloads/
+telegram-bot-api-data/
+
+# Бинарники и инструменты
+ytDownloader/
+bin/
+
+# Куки (чувствительные данные)
+cookies.txt
+www.youtube.com_cookies.txt
+
+# Claude Code
+.claude/
